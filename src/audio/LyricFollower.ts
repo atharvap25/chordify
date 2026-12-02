@@ -15,6 +15,7 @@ export interface LyricHit {
 export interface LyricWord {
   chordIndex: number;
   text: string;
+  line: number;
 }
 
 export interface LyricStatus {
@@ -44,16 +45,33 @@ type SpeechCtor = new () => BrowserSpeechRecognition;
 export function lyricWords(lines: DisplayLine[]): LyricWord[] {
   const words: LyricWord[] = [];
   let chordIndex = -1;
-  for (const line of lines) {
-    if (line.kind !== 'lyrics') continue;
-    for (const word of line.words) {
+  let line = 0;
+  for (const row of lines) {
+    if (row.kind !== 'lyrics') continue;
+    let used = false;
+    for (const word of row.words) {
       if (word.chordIndex != null) chordIndex = word.chordIndex;
       const text = normalizeToken(word.text);
       if (chordIndex < 0 || !text) continue;
-      words.push({ chordIndex, text });
+      words.push({ chordIndex, text, line });
+      used = true;
     }
+    if (used) line += 1;
   }
   return words;
+}
+
+export function lyricLineStarts(words: LyricWord[]): number[] {
+  const starts: number[] = [];
+  let previous = -1;
+  for (const word of words) {
+    if (word.line === previous || isHum(word.text)) continue;
+    const sung = words.some((item) => item.line === word.line && !isHum(item.text) && wordWeight(item.text) >= 0.4);
+    if (!sung) continue;
+    starts.push(word.chordIndex);
+    previous = word.line;
+  }
+  return starts;
 }
 
 export function lyricAnchors(lines: DisplayLine[]): LyricAnchor[] {
@@ -83,6 +101,39 @@ export function singKey(word: string): string {
   const first = text[0] ?? '';
   const rest = text.slice(1).replace(/[aeiouyhw]/g, '');
   return (first + rest).replace(/(.)\1+/g, '$1');
+}
+
+const STOP_WORDS = new Set(['the', 'a', 'an', 'and', 'or', 'i', 'you', 'me', 'my', 'we', 'to', 'of', 'in', 'on', 'it', 'is', 'was', 'be', 'im', 'its']);
+
+/** Compact metaphone: digraphs, dropped vowels, and a leading H that singing often loses. */
+export function metaphone(word: string): string {
+  let text = normalizeToken(word).replace(/[^a-z]/g, '');
+  if (!text) return '';
+  text = text.replace(/(.)\1+/g, '$1');
+  if (/^(kn|gn|pn|wr)/.test(text)) text = text.slice(1);
+  text = text.replace(/th/g, '0').replace(/sh|ch/g, 'x').replace(/ph/g, 'f').replace(/ck/g, 'k');
+  text = text.replace(/h/g, '');
+  if (!text) return '';
+  const first = /[aeiouy]/.test(text[0] ?? '') ? 'a' : (text[0] ?? '');
+  const rest = text.slice(1).replace(/[aeiouy]/g, '');
+  return (first + rest).replace(/(.)\1+/g, '$1');
+}
+
+export function wordWeight(word: string): number {
+  if (STOP_WORDS.has(word) || word.length <= 2) return 0.15;
+  const syllables = word.replace(/[^aeiouy]+/g, ' ').trim().split(' ').filter(Boolean).length;
+  if (syllables >= 3 || word.length >= 7) return 1;
+  if (syllables >= 2 || word.length >= 5) return 0.75;
+  return 0.45;
+}
+
+export function phoneticMatch(spoken: string, lyric: string): boolean {
+  if (sungMatch(spoken, lyric)) return true;
+  const left = metaphone(spoken);
+  const right = metaphone(lyric);
+  if (left.length < 2 || right.length < 2) return false;
+  if (left === right) return true;
+  return left[0] === right[0] && levenshtein(left, right) <= 1;
 }
 
 export function sungMatch(spoken: string, lyric: string): boolean {
@@ -125,10 +176,10 @@ export function matchLyric(words: LyricWord[], index: number, tokens: string[], 
     const word = words[cursor];
     const next = words[cursor + 1];
     if (!word || isHum(word.text)) continue;
-    if (forms.some((form) => sungMatch(form, word.text))) consider(word.chordIndex);
+    if (wordWeight(word.text) >= 0.4 && forms.some((form) => phoneticMatch(form, word.text))) consider(word.chordIndex);
     if (!next || isHum(next.text)) continue;
     const joined = word.text + next.text;
-    if (!forms.some((form) => sungMatch(form, joined))) continue;
+    if (!forms.some((form) => phoneticMatch(form, joined))) continue;
     const ahead = [word.chordIndex, next.chordIndex].filter((chord) => chord > index);
     if (ahead.length === 0) continue;
     const target = word.text.length < 4 && next.text.length >= 4 ? next.chordIndex : Math.min(...ahead);
@@ -140,12 +191,37 @@ export function matchLyric(words: LyricWord[], index: number, tokens: string[], 
       const left = words[cursor];
       const right = words[cursor + 1];
       if (!left || !right || isHum(left.text) || isHum(right.text)) continue;
-      if (!sungMatch(previous, left.text) || !sungMatch(last, right.text)) continue;
+      if (wordWeight(left.text) < 0.4 && wordWeight(right.text) < 0.4) continue;
+      if (!phoneticMatch(previous, left.text) || !phoneticMatch(last, right.text)) continue;
       const ahead = [left.chordIndex, right.chordIndex].filter((chord) => chord > index);
       if (ahead.length > 0) consider(Math.min(...ahead));
     }
   }
   return best;
+}
+
+export function findSectionJump(words: LyricWord[], index: number, tokens: string[], now: number): LyricHit | null {
+  const spoken = tokens.map(normalizeToken).filter((token) => token.length >= 2 && !isHum(token));
+  const phrase = spoken.slice(-3);
+  const weight = phrase.reduce((sum, token) => sum + wordWeight(token), 0);
+  if (phrase.length < 3 || weight < 1) return null;
+  const groups = new Map<number, LyricWord[]>();
+  for (const word of words) {
+    const list = groups.get(word.line) ?? [];
+    list.push(word);
+    groups.set(word.line, list);
+  }
+  for (const group of groups.values()) {
+    for (let start = 0; start <= group.length - 3; start += 1) {
+      const slice = group.slice(start, start + 3);
+      const matched = slice.every((word, offset) => phoneticMatch(phrase[offset] ?? '', word.text));
+      const anchor = slice[0];
+      if (!matched || !anchor) continue;
+      if (anchor.chordIndex >= index - 1 && anchor.chordIndex <= index + 4) continue;
+      return { chordIndex: anchor.chordIndex, word: phrase[2] ?? anchor.text, at: now, phrase: true };
+    }
+  }
+  return null;
 }
 
 export function speechRecognitionAvailable(): boolean {
@@ -253,7 +329,9 @@ export class LyricFollower {
     this.onTranscript?.(transcript);
     const last = tokens.map(normalizeToken).filter(Boolean).at(-1);
     if (last) this.onWord?.(last);
-    const hit = matchLyric(this.words, this.index, tokens, Date.now());
+    const now = Date.now();
+    const jump = findSectionJump(this.words, this.index, tokens, now);
+    const hit = jump ?? matchLyric(this.words, this.index, tokens, now);
     if (hit) this.onMatch?.(hit);
     this.emit();
   }

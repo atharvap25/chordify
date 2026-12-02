@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Mic, Pause, SlidersHorizontal } from 'lucide-react';
 import { ChordFollower, currentMicBlock, levelsToCalibration, type FollowerFrame, type MicBlock } from '../audio/ChordFollower';
-import { LyricFollower, speechRecognitionAvailable, type LyricWord } from '../audio/LyricFollower';
+import { LyricFollower, lyricLineStarts, speechRecognitionAvailable, type LyricWord } from '../audio/LyricFollower';
 import { StageControls } from './StageControls';
 import { Button, StepControl, cn } from './ui';
 
@@ -50,6 +50,9 @@ export function StagePerformanceBar({
   const followerRef = useRef<ChordFollower | null>(null);
   const lyricRef = useRef<LyricFollower | null>(null);
   const heardChordRef = useRef<HTMLSpanElement>(null);
+  const centsRef = useRef<HTMLSpanElement>(null);
+  const bpmRef = useRef<HTMLSpanElement>(null);
+  const confRef = useRef<HTMLSpanElement>(null);
   const onIndexRef = useRef(onIndex);
   const indexRef = useRef(index);
   const onStepRef = useRef(onStep);
@@ -67,6 +70,7 @@ export function StagePerformanceBar({
   const [mode, setMode] = useState<FollowMode>(readFollowMode);
   const [speechOk, setSpeechOk] = useState(speechRecognitionAvailable);
   const [transcript, setTranscript] = useState('');
+  const [matchedWord, setMatchedWord] = useState('—');
   const [speechNote, setSpeechNote] = useState('');
   const [calPhase, setCalPhase] = useState<'idle' | 'quiet' | 'strum'>('idle');
   const modeRef = useRef(mode);
@@ -103,7 +107,13 @@ export function StagePerformanceBar({
     if (storedFloor > 0) follower.setNoiseFloor(storedFloor);
     lyric.setLyrics(lyricsRef.current);
     lyric.onMatch = (hit) => {
-      if (modeRef.current === 'chords' || hit.chordIndex <= indexRef.current) return;
+      if (modeRef.current === 'chords') return;
+      setMatchedWord(hit.word);
+      follower.noteLyric(hit);
+      follower.hearVocal(hit.at);
+      const far = hit.phrase && (hit.chordIndex <= indexRef.current - 1 || hit.chordIndex > indexRef.current + 4);
+      if (modeRef.current !== 'lyrics' && !far) return;
+      if (hit.chordIndex === indexRef.current) return;
       indexRef.current = hit.chordIndex;
       lyric.setIndex(hit.chordIndex);
       onIndexRef.current(hit.chordIndex);
@@ -112,6 +122,7 @@ export function StagePerformanceBar({
       const recent = text.split(/\s+/).slice(-12).join(' ');
       setTranscript(recent);
       setSpeechNote('');
+      follower.hearVocal();
     };
     lyric.onStatus = (status) => {
       setSpeechOk(status.supported);
@@ -145,7 +156,9 @@ export function StagePerformanceBar({
     follower.setIndex(index);
     lyricRef.current?.setLyrics(lyrics);
     lyricRef.current?.setIndex(index);
-  }, [heard, index, lyrics, sensitivity]);
+    follower.setLineStarts(lyricLineStarts(lyrics));
+    follower.setVocalGate(mode !== 'chords');
+  }, [heard, index, lyrics, mode, sensitivity]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -192,6 +205,9 @@ export function StagePerformanceBar({
     if (meterRef.current) meterRef.current.style.width = `${percent}%`;
     if (meterLabel.current) meterLabel.current.textContent = `${percent}%`;
     if (heardChordRef.current) heardChordRef.current.textContent = frame.hearingNext ? (chords[index + 1] ?? '—') : (chords[index] ?? '—');
+    if (centsRef.current) centsRef.current.textContent = `${frame.cents > 0 ? '+' : ''}${frame.cents}¢`;
+    if (bpmRef.current) bpmRef.current.textContent = frame.bpm > 0 ? `${frame.bpm} bpm` : '— bpm';
+    if (confRef.current) confRef.current.textContent = `${percent}%`;
     meterRef.current?.parentElement?.setAttribute('aria-valuenow', String(percent));
     if (gateLabel.current) gateLabel.current.textContent = frame.gated ? 'Quiet' : 'Hearing';
   }
@@ -326,7 +342,14 @@ export function StagePerformanceBar({
                   </>
                 ) : null}
                 <span className="text-lyric">
-                  {transcript ? `“${transcript}”` : mode === 'chords' ? 'Chords only' : running ? 'Listening for words…' : 'Words off'}
+                  <span ref={centsRef}>0¢</span>
+                  <span className="text-faint"> · </span>
+                  <span ref={bpmRef}>— bpm</span>
+                  <span className="text-faint"> · </span>
+                  <span>{matchedWord}</span>
+                  <span className="text-faint"> · </span>
+                  <span ref={confRef}>0%</span>
+                  <span className="sr-only">{transcript}</span>
                 </span>
               </>
             )}

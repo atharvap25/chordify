@@ -23,8 +23,17 @@ export const FUNDAMENTAL_HZ = 350;
 export const HARMONIC_HZ = 1000;
 export const FUNDAMENTAL_WEIGHT = 1.5;
 export const PEAK_FLOOR = 0.08;
+export const BASS_LOW_HZ = 75;
+export const BASS_HIGH_HZ = 220;
+export const TREBLE_LOW_HZ = 180;
+export const TREBLE_HIGH_HZ = 1000;
+export const WINDOW_OFFSETS = [-1, 0, 1, 2, 3, 4] as const;
 
 const PITCH_CLASSES = 12;
+const PITCH_NAME: Record<string, number> = {
+  C: 0, 'B#': 0, 'C#': 1, Db: 1, D: 2, 'D#': 3, Eb: 3, E: 4, Fb: 4, F: 5, 'E#': 5,
+  'F#': 6, Gb: 6, G: 7, 'G#': 8, Ab: 8, A: 9, 'A#': 10, Bb: 10, B: 11, Cb: 11,
+};
 
 export interface MatcherState {
   index: number;
@@ -36,6 +45,10 @@ export interface MatcherState {
   sustainMs: number;
   /** How long the next chord has stayed above the chord-only confidence. */
   confirmMs: number;
+  /** Probability of offsets -1, 0, +1, +2, +3, +4 around `index`. */
+  probs: number[];
+  bpm: number;
+  onsetGaps: number[];
 }
 
 export interface LyricCue {
@@ -46,13 +59,18 @@ export interface LyricCue {
 }
 
 export interface MatcherObservation {
-  chroma: number[];
+  bassChroma: number[];
+  trebleChroma: number[];
   flux: number;
   gated: boolean;
   dt: number;
   templates: number[][];
+  bassPcs: number[];
   margin: number;
   lyric?: LyricCue | null;
+  vocalGate?: boolean;
+  vocalActive?: boolean;
+  lineStarts?: number[];
 }
 
 export interface MatcherDecision extends MatcherState {
@@ -70,6 +88,9 @@ export interface FollowerFrame {
   nextConfidence: number;
   hearingNext: boolean;
   gated: boolean;
+  /** Fractional semitone drift from A4, in cents. */
+  cents: number;
+  bpm: number;
 }
 
 export type MicBlock = 'insecure' | 'denied' | 'missing' | 'failed';
@@ -205,6 +226,88 @@ export function extractChroma(power: ArrayLike<number>, sampleRate: number, fftS
   return l2normalize(chroma);
 }
 
+export function extractBassChroma(power: ArrayLike<number>, sampleRate: number, fftSize: number, a4 = 440): number[] {
+  const chroma = emptyChroma();
+  if (sampleRate <= 0 || fftSize <= 0 || power.length === 0) return chroma;
+  const binHz = sampleRate / fftSize;
+  const start = Math.max(1, Math.ceil(BASS_LOW_HZ / binHz));
+  const end = Math.min(Math.floor(power.length / 3) - 1, Math.floor(BASS_HIGH_HZ / binHz));
+  for (let bin = start; bin <= end; bin += 1) {
+    if (!isSpectralPeak(power, bin)) continue;
+    const fundamental = power[bin] ?? 0;
+    const second = power[bin * 2] ?? 0;
+    const third = power[bin * 3] ?? 0;
+    const weight = fundamental * Math.max(second, fundamental * 0.15) * Math.max(third, fundamental * 0.08);
+    if (weight <= 0) continue;
+    const midi = 12 * Math.log2((bin * binHz) / a4) + 69;
+    chroma[mod12(Math.round(midi))] += weight;
+  }
+  return l2normalize(chroma);
+}
+
+export function extractTrebleChroma(power: ArrayLike<number>, sampleRate: number, fftSize: number, a4 = 440): number[] {
+  const chroma = emptyChroma();
+  if (sampleRate <= 0 || fftSize <= 0 || power.length === 0) return chroma;
+  const binHz = sampleRate / fftSize;
+  const start = Math.max(1, Math.ceil(TREBLE_LOW_HZ / binHz));
+  const end = Math.min(power.length - 1, Math.floor(TREBLE_HIGH_HZ / binHz));
+  let peak = 0;
+  for (let bin = start; bin <= end; bin += 1) peak = Math.max(peak, power[bin] ?? 0);
+  if (peak <= 0) return chroma;
+  const floor = peak * PEAK_FLOOR;
+  for (let bin = start; bin <= end; bin += 1) {
+    const weight = power[bin] ?? 0;
+    if (weight < floor || !isSpectralPeak(power, bin)) continue;
+    const midi = 12 * Math.log2((bin * binHz) / a4) + 69;
+    chroma[mod12(Math.round(midi))] += weight;
+  }
+  const noise = median(chroma);
+  for (let index = 0; index < chroma.length; index += 1) chroma[index] = Math.max(0, chroma[index] - noise);
+  return l2normalize(chroma);
+}
+
+/** Average fractional semitone error of strong peaks, clamped to half a semitone. */
+export function measureTuningOffset(power: ArrayLike<number>, sampleRate: number, fftSize: number, a4 = 440): number | null {
+  if (sampleRate <= 0 || fftSize <= 0 || power.length === 0) return null;
+  const binHz = sampleRate / fftSize;
+  const start = Math.max(1, Math.ceil(BASS_LOW_HZ / binHz));
+  const end = Math.min(power.length - 1, Math.floor(TREBLE_HIGH_HZ / binHz));
+  let peak = 0;
+  for (let bin = start; bin <= end; bin += 1) peak = Math.max(peak, power[bin] ?? 0);
+  if (peak <= 0) return null;
+  let sum = 0;
+  let count = 0;
+  for (let bin = start; bin <= end; bin += 1) {
+    const weight = power[bin] ?? 0;
+    if (weight < peak * 0.35 || !isSpectralPeak(power, bin)) continue;
+    const midi = 12 * Math.log2((bin * binHz) / a4) + 69;
+    sum += midi - Math.round(midi);
+    count += 1;
+  }
+  if (count < 2) return null;
+  return Math.max(-0.5, Math.min(0.5, sum / count));
+}
+
+export function chordBassPitchClass(symbol: string): number | null {
+  const match = /^([A-G](?:#|b)?)(?:[^/]*)(?:\/([A-G](?:#|b)?))?$/.exec(symbol.trim());
+  if (!match) return null;
+  return PITCH_NAME[match[2] || match[1]] ?? null;
+}
+
+/** 0.45 bass-root match + 0.55 full-register cosine. Templates are already capo- and transpose-shifted. */
+export function chordScore(bassChroma: number[], trebleChroma: number[], template: number[], bassPc: number | null): number {
+  const combined = emptyChroma();
+  for (let index = 0; index < PITCH_CLASSES; index += 1) combined[index] = (bassChroma[index] ?? 0) + (trebleChroma[index] ?? 0);
+  const cosine = cosineSimilarity(l2normalize(combined), template);
+  let root = 0;
+  if (bassPc != null && bassPc >= 0) {
+    let peak = 0;
+    for (const value of bassChroma) peak = Math.max(peak, value);
+    root = peak > 0 ? (bassChroma[bassPc] ?? 0) / peak : 0;
+  }
+  return 0.45 * root + 0.55 * cosine;
+}
+
 export function mixChroma(sustain: number[], onset: number[], flux: number): number[] {
   if (flux < 0.12) return sustain;
   let energy = 0;
@@ -217,73 +320,104 @@ export function mixChroma(sustain: number[], onset: number[], flux: number): num
 export function stepMatcher(state: MatcherState, observation: MatcherObservation): MatcherDecision {
   const index = clampIndex(state.index, observation.templates.length);
   const lyric = freshLyric(observation.lyric);
-  if (lyric && lyric.chordIndex > index && lyric.chordIndex <= index + 4) {
-    return moved(index, lyric.chordIndex - index, observation.templates.length, 1);
+  if (lyric?.phrase && (lyric.chordIndex < index - 1 || lyric.chordIndex > index + 4)) {
+    return moved(index, lyric.chordIndex - index, observation.templates.length, 0.9, state);
   }
   const onsetAgeMs = observation.flux >= ONSET_FLUX ? 0 : state.onsetAgeMs + observation.dt;
+  const onsetGaps = state.onsetGaps.slice();
+  let bpm = state.bpm;
+  if (observation.flux >= ONSET_FLUX && state.onsetAgeMs >= 280 && state.onsetAgeMs < 2000) {
+    onsetGaps.push(state.onsetAgeMs);
+    if (onsetGaps.length > 6) onsetGaps.shift();
+    if (onsetGaps.length >= 2) bpm = Math.max(48, Math.min(180, Math.round(60000 / median(onsetGaps))));
+  }
+  const carried = { ...state, bpm, onsetGaps };
   if (observation.gated || observation.templates.length === 0) {
-    const quietMs = state.quietMs + observation.dt;
     return {
+      ...carried,
       index,
       heldMs: state.heldMs + observation.dt,
-      quietMs: observation.templates.length === 0 ? 0 : quietMs,
+      quietMs: state.quietMs + observation.dt,
       onsetAgeMs,
       sustainMs: 0,
       confirmMs: 0,
-      confidence: 0,
+      confidence: state.probs[1] ?? 0,
       nextConfidence: 0,
       hearingNext: false,
       advancedBy: 0,
     };
   }
 
-  const currentTemplate = observation.templates[index] ?? emptyChroma();
-  const nextTemplate = observation.templates[index + 1];
-  const afterTemplate = observation.templates[index + 2];
-  const simCurrent = cosineSimilarity(observation.chroma, currentTemplate);
-  const simNext = nextTemplate ? cosineSimilarity(observation.chroma, nextTemplate) : 0;
-  const neighborSim = nextTemplate ? cosineSimilarity(currentTemplate, nextTemplate) : 0;
-  const similar = neighborSim >= SIMILAR_NEIGHBOR;
-  const ahead = Boolean(nextTemplate) && simNext >= simCurrent + observation.margin;
-  const sustainMs = ahead ? state.sustainMs + observation.dt : 0;
-  const confirmMs = ahead && simNext >= CHORD_ONLY_CONFIDENCE ? state.confirmMs + observation.dt : 0;
+  const scores = WINDOW_OFFSETS.map((offset) => {
+    const at = index + offset;
+    if (at < 0 || at >= observation.templates.length) return 0;
+    return chordScore(observation.bassChroma, observation.trebleChroma, observation.templates[at] ?? emptyChroma(), observation.bassPcs[at] ?? null);
+  });
+  const prior = [0.05, 0.64, 0.18, 0.07, 0.04, 0.02];
+  if (onsetAgeMs <= ONSET_WINDOW_MS) {
+    prior[2] += 0.2;
+    prior[1] = Math.max(0.2, prior[1] - 0.16);
+  }
+  if (lyric) {
+    const bucket = lyric.chordIndex - index + 1;
+    if (bucket >= 0 && bucket < prior.length) prior[bucket] += lyric.phrase ? 0.35 : 0.28;
+  }
+  const beatMs = bpm > 0 ? 60000 / bpm : 700;
   const heldMs = state.heldMs + observation.dt;
-  const onset = onsetAgeMs <= ONSET_WINDOW_MS;
+  if (heldMs < 500) {
+    for (let bucket = 2; bucket < prior.length; bucket += 1) prior[bucket] *= 0.12;
+    prior[1] += 0.3;
+  } else if (heldMs > beatMs * 1.35 && onsetAgeMs > 300) {
+    prior[2] += 0.1;
+  }
+  if (observation.vocalGate && !observation.vocalActive) {
+    const wall = (observation.lineStarts ?? []).find((start) => start > index);
+    if (wall != null) {
+      for (let bucket = 0; bucket < WINDOW_OFFSETS.length; bucket += 1) {
+        if (index + WINDOW_OFFSETS[bucket] >= wall) prior[bucket] *= 0.05;
+      }
+      prior[1] += 0.2;
+    }
+  }
+  let posteriorSum = 0;
+  const posterior = prior.map((weight, bucket) => {
+    const value = weight * (0.18 + (scores[bucket] ?? 0));
+    posteriorSum += value;
+    return value;
+  });
+  const previous = state.probs.length === prior.length ? state.probs : stayProbabilities();
+  let mixedSum = 0;
+  const mixed = posterior.map((value, bucket) => {
+    const next = (value / (posteriorSum || 1)) * 0.6 + (previous[bucket] ?? 0) * 0.4;
+    mixedSum += next;
+    return next;
+  });
+  const probs = mixed.map((value) => value / (mixedSum || 1));
+  let best = 1;
+  for (let bucket = 0; bucket < probs.length; bucket += 1) {
+    if ((probs[bucket] ?? 0) > (probs[best] ?? 0)) best = bucket;
+  }
+  const confidence = probs[best] ?? 0;
+  const stay = probs[1] ?? 0;
+  const offset = WINDOW_OFFSETS[best] ?? 0;
   const base = {
+    ...carried,
     index,
     heldMs,
     quietMs: 0,
     onsetAgeMs,
-    sustainMs,
-    confirmMs,
-    confidence: Math.max(simCurrent, simNext),
-    nextConfidence: simNext,
-    hearingNext: simNext > simCurrent,
+    sustainMs: (scores[2] ?? 0) > (scores[1] ?? 0) ? state.sustainMs + observation.dt : 0,
+    confirmMs: 0,
+    probs,
+    confidence,
+    nextConfidence: scores[2] ?? 0,
+    hearingNext: (scores[2] ?? 0) > (scores[1] ?? 0),
+    advancedBy: 0,
   };
-
-  const simAfter = afterTemplate ? cosineSimilarity(observation.chroma, afterTemplate) : 0;
-  const afterIsDifferent = afterTemplate ? cosineSimilarity(currentTemplate, afterTemplate) < SIMILAR_NEIGHBOR : false;
-  const skipTwin =
-    similar &&
-    afterIsDifferent &&
-    heldMs >= MIN_HOLD_MS &&
-    observation.flux >= ONSET_FLUX &&
-    simAfter >= 0.62 &&
-    simAfter >= simCurrent + 0.12 &&
-    simAfter >= simNext + observation.margin;
-  if (skipTwin) return moved(index, 2, observation.templates.length, simAfter);
-
-  const heard = Math.max(simCurrent, simNext);
-  const similarStrum = similar && heldMs >= MIN_HOLD_MS && observation.flux >= SIMILAR_ONSET_FLUX && heard >= LYRIC_CONFIDENCE;
-  const distinct =
-    !similar &&
-    heldMs >= MIN_HOLD_MS &&
-    ahead &&
-    simNext >= CHORD_ONLY_CONFIDENCE &&
-    confirmMs >= CHORD_ONLY_MS &&
-    (onset || sustainMs >= SUSTAIN_MS);
-  if (similarStrum || distinct) return moved(index, 1, observation.templates.length, similar ? heard : simNext);
-  return { ...base, advancedBy: 0 };
+  if (heldMs >= 500 && offset !== 0 && confidence >= 0.42 && confidence > stay + 0.06) {
+    return moved(index, offset, observation.templates.length, confidence, { ...carried, probs });
+  }
+  return base;
 }
 
 export class ChordFollower {
@@ -293,6 +427,12 @@ export class ChordFollower {
 
   private chordKey = '';
   private templates: number[][] = [];
+  private bassPcs: number[] = [];
+  private a4 = 440;
+  private tuningEma = 0;
+  private vocalGate = false;
+  private vocalUntil = 0;
+  private lineStarts: number[] = [];
   private matcher: MatcherState = freshMatcher(0);
   private lyric: LyricCue | null = null;
   private sensitivity = 0.55;
@@ -330,6 +470,7 @@ export class ChordFollower {
     if (key === this.chordKey) return;
     this.chordKey = key;
     this.templates = chords.map((chord) => chordToPitchClasses(chord));
+    this.bassPcs = chords.map((chord) => chordBassPitchClass(chord) ?? -1);
     this.matcher = freshMatcher(clampIndex(this.matcher.index, this.templates.length));
   }
 
@@ -352,6 +493,18 @@ export class ChordFollower {
   /** Frames keep flowing, but chords do not advance. Used while measuring the room. */
   setMatching(enabled: boolean): void {
     this.matching = enabled;
+  }
+
+  setVocalGate(enabled: boolean): void {
+    this.vocalGate = enabled;
+  }
+
+  setLineStarts(starts: number[]): void {
+    this.lineStarts = starts;
+  }
+
+  hearVocal(now = Date.now()): void {
+    this.vocalUntil = now + 2500;
   }
 
   get isListening(): boolean {
@@ -522,11 +675,29 @@ export class ChordFollower {
     if (!analyser || !context) return;
     analyser.getFloatFrequencyData(this.freq);
     analyser.getFloatTimeDomainData(this.time);
-    const { chroma, flux } = this.readSpectrum(this.freq, context.sampleRate, analyser.fftSize);
+    const { flux } = this.readSpectrum(this.freq, context.sampleRate, analyser.fftSize);
     const rms = rmsEnergy(this.time);
+    const drift = measureTuningOffset(this.linear, context.sampleRate, analyser.fftSize, this.a4);
+    if (drift != null) {
+      this.tuningEma = this.tuningEma * 0.92 + drift * 0.08;
+      this.a4 = 440 * 2 ** (this.tuningEma / 12);
+    }
+    const bassChroma = extractBassChroma(this.linear, context.sampleRate, analyser.fftSize, this.a4);
+    const trebleChroma = extractTrebleChroma(this.linear, context.sampleRate, analyser.fftSize, this.a4);
+    const cents = Math.round(this.tuningEma * 100);
     if (!this.matching) {
       const gated = rms < hearingGate(this.sensitivity, this.noiseFloor);
-      this.onFrame?.({ chroma, rms, flux, confidence: 0, nextConfidence: 0, hearingNext: false, gated });
+      this.onFrame?.({
+        chroma: trebleChroma,
+        rms,
+        flux,
+        confidence: 0,
+        nextConfidence: 0,
+        hearingNext: false,
+        gated,
+        cents,
+        bpm: this.matcher.bpm,
+      });
       return;
     }
     this.noiseFloor = nextNoiseFloor(this.noiseFloor, rms);
@@ -535,13 +706,18 @@ export class ChordFollower {
     const lyric = this.lyric && now - this.lyric.at <= LYRIC_DECAY_MS ? { ...this.lyric, now } : null;
     if (!lyric) this.lyric = null;
     const decision = stepMatcher(this.matcher, {
-      chroma,
+      bassChroma,
+      trebleChroma,
       flux,
       gated,
       dt,
       templates: this.templates,
+      bassPcs: this.bassPcs,
       margin: this.margin,
       lyric,
+      vocalGate: this.vocalGate,
+      vocalActive: now < this.vocalUntil,
+      lineStarts: this.lineStarts,
     });
     this.matcher = decision;
     if (decision.advancedBy > 0) {
@@ -549,13 +725,15 @@ export class ChordFollower {
       this.onAdvance?.(decision.index);
     }
     this.onFrame?.({
-      chroma,
+      chroma: trebleChroma,
       rms,
       flux,
       confidence: decision.confidence,
       nextConfidence: decision.nextConfidence,
       hearingNext: decision.hearingNext,
       gated,
+      cents,
+      bpm: decision.bpm,
     });
   }
 
@@ -563,10 +741,10 @@ export class ChordFollower {
     decibels: Float32Array,
     sampleRate: number,
     fftSize: number,
-  ): { chroma: number[]; flux: number } {
+  ): { flux: number } {
     const binHz = sampleRate / fftSize;
-    const start = Math.max(1, Math.ceil(CHROMA_LOW_HZ / binHz));
-    const end = Math.min(decibels.length - 1, Math.floor(CHROMA_HIGH_HZ / binHz));
+    const start = Math.max(1, Math.ceil(BASS_LOW_HZ / binHz));
+    const end = Math.min(decibels.length - 1, Math.floor(1200 / binHz));
     const count = Math.max(0, end - start + 1);
     if (this.powers.length !== count) {
       this.powers = new Float32Array(count);
@@ -582,15 +760,8 @@ export class ChordFollower {
       this.powers[bin - start] = linear;
     }
     const flux = positiveFlux(this.powers, this.previousPowers);
-    const onset = new Float32Array(power.length);
-    for (let bin = start; bin <= end; bin += 1) {
-      const rise = this.powers[bin - start] - this.previousPowers[bin - start];
-      if (rise > 0) onset[bin] = rise;
-    }
     this.previousPowers.set(this.powers);
-    const sustain = extractChroma(power, sampleRate, fftSize);
-    const attack = extractChroma(onset, sampleRate, fftSize);
-    return { chroma: mixChroma(sustain, attack, flux), flux };
+    return { flux };
   }
 
   private fail(block: MicBlock): void {
@@ -606,8 +777,22 @@ export class ChordFollower {
   }
 }
 
+function stayProbabilities(): number[] {
+  return [0.05, 0.78, 0.09, 0.04, 0.03, 0.01];
+}
+
 function freshMatcher(index: number): MatcherState {
-  return { index, heldMs: 0, quietMs: 0, onsetAgeMs: ONSET_WINDOW_MS + 1, sustainMs: 0, confirmMs: 0 };
+  return {
+    index,
+    heldMs: 0,
+    quietMs: 0,
+    onsetAgeMs: ONSET_WINDOW_MS + 1,
+    sustainMs: 0,
+    confirmMs: 0,
+    probs: stayProbabilities(),
+    bpm: 0,
+    onsetGaps: [],
+  };
 }
 
 function freshLyric(cue: LyricCue | null | undefined): LyricCue | null {
@@ -637,10 +822,12 @@ function isSpectralPeak(power: ArrayLike<number>, bin: number): boolean {
   return value >= left && value > right;
 }
 
-function moved(index: number, by: number, length: number, confidence: number): MatcherDecision {
+function moved(index: number, by: number, length: number, confidence: number, state: MatcherState): MatcherDecision {
   const next = clampIndex(index + by, length);
   return {
     ...freshMatcher(next),
+    bpm: state.bpm,
+    onsetGaps: state.onsetGaps,
     confidence,
     nextConfidence: 0,
     hearingNext: false,
