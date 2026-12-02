@@ -8,7 +8,8 @@ import { StagePerformanceBar } from '../components/StagePerformanceBar';
 import { Button, buttonClass } from '../components/ui';
 import { useLibrary } from '../context/LibraryContext';
 import { parseChordPro } from '../lib/chordpro';
-import { transposeChordPro } from '../lib/musicTheory';
+import { formatKey } from '../lib/format';
+import { shiftChordSymbol, transposeChordPro } from '../lib/musicTheory';
 
 export function PlayPage() {
   const { id } = useParams();
@@ -38,6 +39,12 @@ export function PlayPage() {
   }, [semitones, song]);
   const chart = useMemo(() => parseChordPro(rendered.body), [rendered.body]);
   const chordSymbols = useMemo(() => chart.chords.map((event) => event.chord), [chart]);
+  const capo = song?.capo ?? 0;
+  const shapeKey = rendered.key || song?.key || 'C';
+  const heardSymbols = useMemo(
+    () => (capo === 0 ? chordSymbols : chordSymbols.map((chord) => shiftChordSymbol(chord, capo, shapeKey))),
+    [capo, chordSymbols, shapeKey],
+  );
   const stepChord = useCallback(
     (delta: number) => {
       setCursorIndex((current) => {
@@ -105,7 +112,7 @@ export function PlayPage() {
             <p className="truncate font-display font-semibold">{song.title}</p>
             <p className="truncate text-xs text-muted">
               {song.artist || 'Unknown artist'}
-              {song.key ? ` · ${song.key}` : ''}
+              {` · ${formatKey(song)}`}
             </p>
           </div>
           <Link to={`/edit/${song.id}`} aria-label="Edit chart" className={buttonClass('ghost', 'icon')}>
@@ -125,7 +132,11 @@ export function PlayPage() {
             <p className="font-mono text-xs text-muted">{formatOffset(semitones)}</p>
           </div>
         </div>
-        {chart.capo ? <p className="mt-3 text-sm text-muted">Capo {chart.capo}</p> : null}
+        {capo > 0 ? (
+          <p className="mt-3 text-sm text-muted">
+            Capo {capo}. Fret these chords as written. They sound {capo} {capo === 1 ? 'fret' : 'frets'} higher.
+          </p>
+        ) : null}
         <div className="mt-8">
           {rendered.body.trim() ? (
             <StageLyrics
@@ -164,6 +175,7 @@ export function PlayPage() {
           ) : null}
           <StagePerformanceBar
             chords={chordSymbols}
+            listenChords={heardSymbols}
             index={cursorIndex}
             onIndex={setCursorIndex}
             onStep={stepChord}

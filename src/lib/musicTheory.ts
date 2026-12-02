@@ -111,7 +111,12 @@ export function prefersFlats(key: string): boolean {
 }
 
 export function transposeKey(key: string, semitones: number): string {
-  const steps = clampSemitones(semitones);
+  return shiftKey(key, clampSemitones(semitones));
+}
+
+/** Transpose without the ±6 stage limit, so a capo on frets 7–11 still spells a key. */
+export function shiftKey(key: string, semitones: number): string {
+  const steps = Number.isFinite(semitones) ? Math.trunc(semitones) : 0;
   const parsed = parseKey(key);
   if (!parsed || steps === 0) return key.trim();
   const pitch = mod12(parsed.pitch + steps);
@@ -121,7 +126,12 @@ export function transposeKey(key: string, semitones: number): string {
 }
 
 export function transposeChordSymbol(symbol: string, semitones: number, spellingKey: string): string {
-  const steps = clampSemitones(semitones);
+  return shiftChordSymbol(symbol, clampSemitones(semitones), spellingKey);
+}
+
+/** Move a chord symbol by any number of semitones. Used for capo, which can exceed ±6. */
+export function shiftChordSymbol(symbol: string, semitones: number, spellingKey: string): string {
+  const steps = Number.isFinite(semitones) ? Math.trunc(semitones) : 0;
   const parsed = parseChordSymbol(symbol);
   if (!parsed || steps === 0) return symbol.trim();
   const useFlats = prefersFlats(spellingKey);

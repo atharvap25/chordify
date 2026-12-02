@@ -6,6 +6,7 @@ import { StageLyrics } from '../components/StageLyrics';
 import { MissingState } from '../components/MissingState';
 import { Button, ConfirmDialog, TextField, cn } from '../components/ui';
 import { useLibrary } from '../context/LibraryContext';
+import { readCapo, writeCapoDirective } from '../lib/capo';
 import { KEYS } from '../lib/chords';
 import { chordBeforeWord, clearChord, normalizeNewlines, placeChord, snippetAround } from '../lib/chordpro';
 import { transposeChordPro } from '../lib/musicTheory';
@@ -18,6 +19,7 @@ interface Draft {
   title: string;
   artist: string;
   key: string;
+  capo: number;
   body: string;
 }
 
@@ -42,6 +44,7 @@ function EditorForm({ song }: { song: Song | null }) {
   const [title, setTitle] = useState(initial.title);
   const [artist, setArtist] = useState(initial.artist);
   const [key, setKey] = useState(initial.key);
+  const [capo, setCapo] = useState(initial.capo);
   const [body, setBody] = useState(initial.body);
   const [baseline, setBaseline] = useState<Draft>(initial);
   const [panel, setPanel] = useState<EditorPanel>('source');
@@ -52,7 +55,11 @@ function EditorForm({ song }: { song: Song | null }) {
   const listId = 'song-keys';
 
   const dirty =
-    title !== baseline.title || artist !== baseline.artist || key !== baseline.key || body !== baseline.body;
+    title !== baseline.title ||
+    artist !== baseline.artist ||
+    key !== baseline.key ||
+    capo !== baseline.capo ||
+    body !== baseline.body;
 
   useEffect(() => {
     if (!dirty) return;
@@ -111,12 +118,15 @@ function EditorForm({ song }: { song: Song | null }) {
     const nextTitle = title.trim();
     if (!nextTitle || saving) return;
     const now = Date.now();
+    const nextKey = key.trim() || 'C';
+    const nextBody = normalizeNewlines(writeCapoDirective(body, capo));
     const next: Song = {
       id: song?.id ?? createId(),
       title: nextTitle,
       artist: artist.trim(),
-      key: key.trim() || 'C',
-      body: normalizeNewlines(body),
+      key: nextKey,
+      capo,
+      body: nextBody,
       createdAt: song?.createdAt ?? now,
       updatedAt: now,
       lastPlayedAt: song?.lastPlayedAt ?? null,
@@ -124,10 +134,11 @@ function EditorForm({ song }: { song: Song | null }) {
     setSaving(true);
     try {
       await saveSong(next);
-      const saved = { title: next.title, artist: next.artist, key: next.key, body: next.body };
+      const saved = { title: next.title, artist: next.artist, key: next.key, capo: next.capo, body: next.body };
       setTitle(saved.title);
       setArtist(saved.artist);
       setKey(saved.key);
+      setCapo(saved.capo);
       setBody(saved.body);
       setBaseline(saved);
       notify('Song saved on this device.');
@@ -207,6 +218,22 @@ function EditorForm({ song }: { song: Song | null }) {
               ))}
             </datalist>
           </div>
+          <div className="w-28">
+            <TextField
+              label="Capo"
+              type="number"
+              inputMode="numeric"
+              min={0}
+              max={11}
+              value={capo}
+              onChange={(event) => {
+                const next = readCapo(event.target.value);
+                setCapo(next);
+                setBody((current) => writeCapoDirective(current, next));
+              }}
+              className="font-mono"
+            />
+          </div>
           <div className="flex items-center gap-2 pb-1">
             <Button aria-label="Transpose down a semitone" onClick={() => shiftKey(-1)}>
               −1
@@ -216,6 +243,11 @@ function EditorForm({ song }: { song: Song | null }) {
             </Button>
           </div>
         </div>
+        {capo > 0 ? (
+          <p className="mt-2 text-sm text-muted">
+            Capo {capo}. The chords stay the shapes you fret. They sound {capo} {capo === 1 ? 'fret' : 'frets'} higher.
+          </p>
+        ) : null}
 
         <div className="mt-5 grid grid-cols-2 rounded-xl border border-line bg-surface p-1 lg:hidden" role="tablist" aria-label="Editor mode">
           <button
@@ -312,6 +344,7 @@ function draftFrom(song: Song | null): Draft {
     title: song?.title ?? '',
     artist: song?.artist ?? '',
     key: song?.key || 'C',
+    capo: song?.capo ?? 0,
     body: song?.body ?? '',
   };
 }

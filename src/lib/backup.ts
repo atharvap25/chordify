@@ -1,3 +1,4 @@
+import { songCapo } from './capo';
 import { backupStamp } from './format';
 import type { BackupFile, Setlist, Song } from '../types';
 
@@ -53,6 +54,7 @@ function readSong(value: unknown, index: number): Song {
     title,
     artist,
     key,
+    capo: songCapo({ capo: value.capo, body: rawBody }),
     body: rawBody,
     createdAt: readTime(value.createdAt, Date.now()),
     updatedAt: readTime(value.updatedAt, Date.now()),

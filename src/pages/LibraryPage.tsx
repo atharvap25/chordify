@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { SetlistBoard } from '../components/SetlistBoard';
 import { Button, buttonClass, cn, fieldClass } from '../components/ui';
 import { useLibrary } from '../context/LibraryContext';
-import { compareTitles, formatPlayed } from '../lib/format';
+import { compareTitles, formatKey, formatPlayed } from '../lib/format';
 
 type LibraryTab = 'songs' | 'setlists';
 
@@ -16,7 +16,7 @@ export function LibraryPage() {
   const visibleSongs = songs
     .filter((song) => {
       if (!needle) return true;
-      return `${song.title} ${song.artist} ${song.key}`.toLowerCase().includes(needle);
+      return `${song.title} ${song.artist} ${song.key} capo ${song.capo}`.toLowerCase().includes(needle);
     })
     .sort((left, right) => compareTitles(left.title, right.title) || compareTitles(left.artist, right.artist));
 
@@ -86,7 +86,7 @@ export function LibraryPage() {
                     <p className="mt-1 truncate text-sm text-muted">{song.artist || 'Unknown artist'}</p>
                   </div>
                   <span className="rounded-lg border border-line bg-stage px-2 py-1 font-mono text-sm text-mark">
-                    {song.key || '—'}
+                    {formatKey(song)}
                   </span>
                 </div>
                 <div className="mt-4 flex items-center justify-between gap-3">

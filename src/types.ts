@@ -3,6 +3,8 @@ export interface Song {
   title: string;
   artist: string;
   key: string;
+  /** Fret the capo sits on. 0 means no capo. Chord symbols stay the shapes you fret. */
+  capo: number;
   body: string;
   createdAt: number;
   updatedAt: number;

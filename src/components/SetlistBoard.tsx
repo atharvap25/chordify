@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, ListMusic, Play, Trash } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useLibrary } from '../context/LibraryContext';
+import { formatKey } from '../lib/format';
 import type { Setlist, Song } from '../types';
 import { Button, ConfirmDialog, Modal, buttonClass, cn, fieldClass } from './ui';
 
@@ -19,7 +20,7 @@ export function SetlistBoard({ query }: { query: string }) {
         return setlist.songIds.some((id) => {
           const song = songsById.get(id);
           if (!song) return false;
-          return `${song.title} ${song.artist} ${song.key}`.toLowerCase().includes(needle);
+          return `${song.title} ${song.artist} ${song.key} capo ${song.capo}`.toLowerCase().includes(needle);
         });
       })
       .sort((left, right) => right.updatedAt - left.updatedAt);
@@ -160,7 +161,7 @@ function SetlistCard({
     .filter((song) => {
       const needle = pickerQuery.trim().toLowerCase();
       if (!needle) return true;
-      return `${song.title} ${song.artist} ${song.key}`.toLowerCase().includes(needle);
+      return `${song.title} ${song.artist} ${song.key} capo ${song.capo}`.toLowerCase().includes(needle);
     })
     .sort((left, right) => left.title.localeCompare(right.title, undefined, { sensitivity: 'base' }));
 
@@ -252,7 +253,7 @@ function SetlistCard({
                     <span className="block truncate text-sm text-muted">{song.artist || 'Unknown artist'}</span>
                   </span>
                   <span className={cn('font-mono text-sm', added ? 'text-mark' : 'text-muted')}>
-                    {added ? 'Added' : song.key || '—'}
+                    {added ? 'Added' : formatKey(song)}
                   </span>
                 </button>
               </li>

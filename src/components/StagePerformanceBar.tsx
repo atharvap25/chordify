@@ -7,6 +7,7 @@ const PITCHES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'
 
 export function StagePerformanceBar({
   chords,
+  listenChords,
   index,
   onIndex,
   onStep,
@@ -19,6 +20,8 @@ export function StagePerformanceBar({
   onScrollOffset,
 }: {
   chords: string[];
+  /** Sounding chords for the microphone. Defaults to the shapes on screen. */
+  listenChords?: string[];
   index: number;
   onIndex: (index: number) => void;
   onStep: (delta: number) => void;
@@ -40,6 +43,7 @@ export function StagePerformanceBar({
   const gateLabel = useRef<HTMLSpanElement>(null);
   const [listening, setListening] = useState(false);
   const [block, setBlock] = useState<MicBlock | null>(currentMicBlock);
+  const heard = listenChords ?? chords;
   const atStart = chords.length === 0 || index <= 0;
   const atEnd = chords.length === 0 || index >= chords.length - 1;
   const current = chords[index] ?? '—';
@@ -67,10 +71,10 @@ export function StagePerformanceBar({
   useEffect(() => {
     const follower = followerRef.current;
     if (!follower) return;
-    follower.setChords(chords);
+    follower.setChords(heard);
     follower.setSensitivity(sensitivity / 100);
     follower.setIndex(index);
-  }, [chords, index, sensitivity]);
+  }, [heard, index, sensitivity]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

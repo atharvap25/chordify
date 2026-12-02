@@ -1,10 +1,13 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import { SEED_SONGS } from './seed';
+import { songCapo, songRevision } from './capo';
+import { DEMO_SONG_IDS, catalogRevision, loadCatalog } from './songbook';
 import type { ImportCounts, Setlist, Song } from '../types';
 
 interface MetaRow {
   key: string;
-  seeded: boolean;
+  seeded?: boolean;
+  revision?: string;
+  dirty?: boolean;
 }
 
 interface ChordifyDB extends DBSchema {
@@ -26,7 +29,7 @@ const DB_NAME = 'chordify';
 const DB_VERSION = 1;
 
 let database: Promise<IDBPDatabase<ChordifyDB>> | null = null;
-let seedPromise: Promise<void> | null = null;
+let syncPromise: Promise<void> | null = null;
 
 export function getDB(): Promise<IDBPDatabase<ChordifyDB>> {
   database ??= openDB<ChordifyDB>(DB_NAME, DB_VERSION, {
@@ -49,15 +52,25 @@ export function getDB(): Promise<IDBPDatabase<ChordifyDB>> {
 }
 
 export async function loadLibrary(): Promise<{ songs: Song[]; setlists: Setlist[] }> {
-  await ensureSeeded();
+  await syncSongbook();
   const db = await getDB();
   const [songs, setlists] = await Promise.all([db.getAll('songs'), db.getAll('setlists')]);
-  return { songs, setlists };
+  return { songs: songs.map(normalizeSong), setlists };
 }
 
 export async function persistSong(song: Song): Promise<void> {
   const db = await getDB();
-  await db.put('songs', song);
+  const next = normalizeSong(song);
+  const tx = db.transaction(['songs', 'meta'], 'readwrite');
+  await tx.objectStore('songs').put(next);
+  const applied = await tx.objectStore('meta').get(`book:${next.id}`);
+  const revision = songRevision(next);
+  if (applied?.revision && applied.revision !== revision) {
+    await tx.objectStore('meta').put({ key: `dirty:${next.id}`, dirty: true });
+  } else if (applied?.revision) {
+    await tx.objectStore('meta').delete(`dirty:${next.id}`);
+  }
+  await tx.done;
 }
 
 export async function persistSetlist(setlist: Setlist): Promise<void> {
@@ -99,9 +112,10 @@ export async function removeSong(id: string): Promise<void> {
 
 export async function importEntries(songs: Song[], setlists: Setlist[]): Promise<ImportCounts> {
   const db = await getDB();
-  const tx = db.transaction(['songs', 'setlists'], 'readwrite');
+  const tx = db.transaction(['songs', 'setlists', 'meta'], 'readwrite');
   const songStore = tx.objectStore('songs');
   const setlistStore = tx.objectStore('setlists');
+  const meta = tx.objectStore('meta');
   const counts: ImportCounts = {
     songsAdded: 0,
     songsUpdated: 0,
@@ -110,8 +124,13 @@ export async function importEntries(songs: Song[], setlists: Setlist[]): Promise
   };
 
   for (const song of songs) {
-    const existing = await songStore.get(song.id);
-    await songStore.put(song);
+    const next = normalizeSong(song);
+    const existing = await songStore.get(next.id);
+    await songStore.put(next);
+    const committed = catalogRevision(next.id);
+    if (committed && committed !== songRevision(next)) {
+      await meta.put({ key: `dirty:${next.id}`, dirty: true });
+    }
     if (existing) counts.songsUpdated += 1;
     else counts.songsAdded += 1;
   }
@@ -127,27 +146,61 @@ export async function importEntries(songs: Song[], setlists: Setlist[]): Promise
   return counts;
 }
 
-function ensureSeeded(): Promise<void> {
-  seedPromise ??= seedOnce().catch((error: unknown) => {
-    seedPromise = null;
+function syncSongbook(): Promise<void> {
+  syncPromise ??= syncOnce().catch((error: unknown) => {
+    syncPromise = null;
     throw error;
   });
-  return seedPromise;
+  return syncPromise;
 }
 
-async function seedOnce(): Promise<void> {
+async function syncOnce(): Promise<void> {
   const db = await getDB();
-  const existing = await db.get('meta', 'seed');
-  if (existing?.seeded) return;
-
-  const tx = db.transaction(['songs', 'meta'], 'readwrite');
+  const catalog = loadCatalog();
+  const catalogIds = new Set(catalog.map((song) => song.id));
+  const demos = new Set<string>(DEMO_SONG_IDS);
+  const tx = db.transaction(['songs', 'setlists', 'meta'], 'readwrite');
   const songs = tx.objectStore('songs');
-  const count = await songs.count();
-  if (count === 0) {
-    for (const song of SEED_SONGS) {
-      await songs.add(song);
-    }
+  const setlists = tx.objectStore('setlists');
+  const meta = tx.objectStore('meta');
+
+  for (const id of demos) await songs.delete(id);
+  const storedSetlists = await setlists.getAll();
+  const now = Date.now();
+  for (const setlist of storedSetlists) {
+    const songIds = setlist.songIds.filter((id) => !demos.has(id));
+    if (songIds.length === setlist.songIds.length) continue;
+    await setlists.put({ ...setlist, songIds, updatedAt: now });
   }
-  await tx.objectStore('meta').put({ key: 'seed', seeded: true });
+
+  for (const entry of catalog) {
+    const dirty = await meta.get(`dirty:${entry.id}`);
+    const existing = await songs.get(entry.id);
+    if (dirty?.dirty && existing) continue;
+    const { revision, ...song } = entry;
+    await songs.put({
+      ...song,
+      createdAt: existing?.createdAt ?? song.createdAt,
+      updatedAt: existing && songRevision(normalizeSong(existing)) === revision ? existing.updatedAt : song.updatedAt,
+      lastPlayedAt: existing?.lastPlayedAt ?? null,
+    });
+    await meta.put({ key: `book:${entry.id}`, revision });
+  }
+
+  const stored = await songs.getAll();
+  for (const song of stored) {
+    if (!song.id.startsWith('songbook-') || catalogIds.has(song.id)) continue;
+    const dirty = await meta.get(`dirty:${song.id}`);
+    if (dirty?.dirty) continue;
+    await songs.delete(song.id);
+    await meta.delete(`book:${song.id}`);
+    await meta.delete(`dirty:${song.id}`);
+  }
+
   await tx.done;
+}
+
+function normalizeSong(song: Song): Song {
+  const capo = songCapo(song);
+  return capo === song.capo ? song : { ...song, capo };
 }
