@@ -6,7 +6,7 @@ import { StageLyrics } from '../components/StageLyrics';
 import { StagePerformanceBar } from '../components/StagePerformanceBar';
 import { Button, buttonClass } from '../components/ui';
 import { useLibrary } from '../context/LibraryContext';
-import { lyricAnchors } from '../audio/LyricFollower';
+import { lyricWords } from '../audio/LyricFollower';
 import { parseChordPro } from '../lib/chordpro';
 import { shiftChordPro, shiftChordSymbol, shiftKey } from '../lib/musicTheory';
 
@@ -51,7 +51,7 @@ export function PlayPage() {
   const concertKey = song ? shiftKey(song.key || 'C', activeSemitones) || '—' : '—';
   const chart = useMemo(() => parseChordPro(rendered.body), [rendered.body]);
   const chordSymbols = useMemo(() => chart.chords.map((event) => event.chord), [chart]);
-  const anchors = useMemo(() => lyricAnchors(chart.lines), [chart]);
+  const lyrics = useMemo(() => lyricWords(chart.lines), [chart]);
   const heardSymbols = useMemo(
     () =>
       activeCapo === 0
@@ -182,7 +182,7 @@ export function PlayPage() {
             onSensitivity={setSensitivity}
             scrollOffset={scrollOffset}
             onScrollOffset={setScrollOffset}
-            anchors={anchors}
+            lyrics={lyrics}
           />
         </div>
       </footer>

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Mic, Pause, SlidersHorizontal } from 'lucide-react';
 import { ChordFollower, currentMicBlock, type FollowerFrame, type MicBlock } from '../audio/ChordFollower';
-import { LyricFollower, speechRecognitionAvailable, type LyricAnchor } from '../audio/LyricFollower';
+import { LyricFollower, speechRecognitionAvailable, type LyricWord } from '../audio/LyricFollower';
 import { StageControls } from './StageControls';
 import { Button, StepControl, cn } from './ui';
 
@@ -25,7 +25,7 @@ export function StagePerformanceBar({
   onSensitivity,
   scrollOffset,
   onScrollOffset,
-  anchors,
+  lyrics,
 }: {
   chords: string[];
   /** Sounding chords for the microphone. Defaults to the shapes on screen. */
@@ -45,13 +45,13 @@ export function StagePerformanceBar({
   onSensitivity: (value: number) => void;
   scrollOffset: number;
   onScrollOffset: (value: number) => void;
-  anchors: LyricAnchor[];
+  lyrics: LyricWord[];
 }) {
   const followerRef = useRef<ChordFollower | null>(null);
   const lyricRef = useRef<LyricFollower | null>(null);
   const heardChordRef = useRef<HTMLSpanElement>(null);
-  const heardWordRef = useRef<HTMLSpanElement>(null);
   const onIndexRef = useRef(onIndex);
+  const indexRef = useRef(index);
   const onStepRef = useRef(onStep);
   const onCapoRef = useRef(onCapo);
   const onTransposeRef = useRef(onTranspose);
@@ -61,13 +61,16 @@ export function StagePerformanceBar({
   const meterRef = useRef<HTMLSpanElement>(null);
   const meterLabel = useRef<HTMLSpanElement>(null);
   const gateLabel = useRef<HTMLSpanElement>(null);
-  const [listening, setListening] = useState(false);
+  const [running, setRunning] = useState(false);
   const [block, setBlock] = useState<MicBlock | null>(currentMicBlock);
   const [more, setMore] = useState(false);
-  const [lyricOn, setLyricOn] = useState(readLyricAssist);
+  const [mode, setMode] = useState<FollowMode>(readFollowMode);
   const [speechOk, setSpeechOk] = useState(speechRecognitionAvailable);
-  const lyricOnRef = useRef(lyricOn);
-  const anchorsRef = useRef(anchors);
+  const [transcript, setTranscript] = useState('');
+  const [speechNote, setSpeechNote] = useState('');
+  const modeRef = useRef(mode);
+  const runningRef = useRef(running);
+  const lyricsRef = useRef(lyrics);
   const heard = listenChords ?? chords;
   const atStart = chords.length === 0 || index <= 0;
   const atEnd = chords.length === 0 || index >= chords.length - 1;
@@ -79,8 +82,10 @@ export function StagePerformanceBar({
   onCapoRef.current = onCapo;
   onTransposeRef.current = onTranspose;
   capoRef.current = capo;
-  lyricOnRef.current = lyricOn;
-  anchorsRef.current = anchors;
+  indexRef.current = index;
+  modeRef.current = mode;
+  runningRef.current = running;
+  lyricsRef.current = lyrics;
   paintRef.current = paintFrame;
 
   useEffect(() => {
@@ -88,21 +93,28 @@ export function StagePerformanceBar({
     const lyric = new LyricFollower();
     followerRef.current = follower;
     lyricRef.current = lyric;
-    lyric.setLyrics(anchorsRef.current);
+    lyric.setLyrics(lyricsRef.current);
     lyric.onMatch = (hit) => {
-      if (!lyricOnRef.current) return;
-      follower.noteLyric(hit);
+      if (modeRef.current === 'chords' || hit.chordIndex <= indexRef.current) return;
+      indexRef.current = hit.chordIndex;
+      lyric.setIndex(hit.chordIndex);
+      onIndexRef.current(hit.chordIndex);
     };
-    lyric.onWord = (word) => {
-      if (heardWordRef.current) heardWordRef.current.textContent = word;
+    lyric.onTranscript = (text) => {
+      const recent = text.split(/\s+/).slice(-12).join(' ');
+      setTranscript(recent);
+      setSpeechNote('');
     };
-    lyric.onStatus = (status) => setSpeechOk(status.supported);
+    lyric.onStatus = (status) => {
+      setSpeechOk(status.supported);
+      setSpeechNote(status.error ?? '');
+      if (modeRef.current === 'lyrics') setRunning(status.listening);
+    };
     follower.onFrame = (frame) => paintRef.current(frame);
     follower.onAdvance = (next) => onIndexRef.current(next);
     follower.onStatus = (status) => {
-      setListening(status.listening);
       setBlock(status.block);
-      if (!status.listening) lyric.stop();
+      if (modeRef.current !== 'lyrics') setRunning(status.listening);
     };
     return () => {
       lyric.dispose();
@@ -118,9 +130,9 @@ export function StagePerformanceBar({
     follower.setChords(heard);
     follower.setSensitivity(sensitivity / 100);
     follower.setIndex(index);
-    lyricRef.current?.setLyrics(anchors);
+    lyricRef.current?.setLyrics(lyrics);
     lyricRef.current?.setIndex(index);
-  }, [anchors, heard, index, sensitivity]);
+  }, [heard, index, lyrics, sensitivity]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -177,64 +189,97 @@ export function StagePerformanceBar({
 
   function listen() {
     const follower = followerRef.current;
-    if (!follower) return;
-    follower.prepareFromGesture();
-    if (listening) {
+    const lyric = lyricRef.current;
+    if (!follower || !lyric) return;
+    if (running) {
+      runningRef.current = false;
+      setRunning(false);
       follower.pause();
-      lyricRef.current?.stop();
+      lyric.stop();
+      return;
+    }
+    runningRef.current = true;
+    setRunning(true);
+    setSpeechNote('');
+    if (modeRef.current === 'lyrics') setBlock(null);
+    applyEngines(modeRef.current);
+  }
+
+  function applyEngines(next: FollowMode) {
+    const follower = followerRef.current;
+    const lyric = lyricRef.current;
+    if (!follower || !lyric) return;
+    if (next === 'lyrics') {
+      follower.release();
+      lyric.start();
+      return;
+    }
+    follower.prepareFromGesture();
+    if (next === 'chords') {
+      lyric.stop();
+      void follower.start();
       return;
     }
     void follower.start().then(() => {
-      if (lyricOnRef.current) lyricRef.current?.start();
+      if (modeRef.current === 'both' && runningRef.current) lyric.start();
     });
   }
 
-  function toggleLyrics() {
-    const enabled = !lyricOn;
-    setLyricOn(enabled);
-    writeLyricAssist(enabled);
-    if (!listening) return;
-    if (enabled) lyricRef.current?.start();
-    else {
-      lyricRef.current?.stop();
-      followerRef.current?.noteLyric(null);
-      if (heardWordRef.current) heardWordRef.current.textContent = '—';
-    }
+  function chooseMode(next: FollowMode) {
+    setMode(next);
+    modeRef.current = next;
+    writeFollowMode(next);
+    setTranscript('');
+    setSpeechNote('');
+    if (next === 'lyrics') setBlock(null);
+    if (!runningRef.current) return;
+    applyEngines(next);
   }
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex items-center justify-between gap-2">
-        <p className="min-w-0 truncate font-mono text-[11px] text-muted">
-          Heard <span ref={heardChordRef} className="text-lyric">{current}</span>
-          <span className="text-faint"> · </span>
-          <span ref={heardWordRef}>—</span>
+      <div className="flex flex-col gap-1.5">
+        <p className="truncate font-mono text-[11px] text-muted" aria-live="polite">
+          {mode !== 'lyrics' ? (
+            <>
+              Heard <span ref={heardChordRef} className="text-lyric">{current}</span>
+              <span className="text-faint"> · </span>
+            </>
+          ) : null}
+          <span className="text-lyric">{transcript ? `“${transcript}”` : mode === 'chords' ? 'Chords only' : running ? 'Listening for words…' : 'Words off'}</span>
         </p>
-        <button
-          type="button"
-          aria-pressed={lyricOn && speechOk}
-          disabled={!speechOk}
-          onClick={toggleLyrics}
-          className={cn(
-            'shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-semibold',
-            lyricOn && speechOk ? 'border-live text-live' : 'border-line text-muted',
-          )}
-        >
-          {speechOk ? 'Lyric assist' : 'Chord only'}
-        </button>
+        {speechNote ? <p className="text-[11px] leading-4 text-mark">{speechNote}</p> : null}
+        <div role="radiogroup" aria-label="Follow mode" className="grid grid-cols-3 rounded-full border border-line p-0.5 text-[11px] font-semibold">
+          {FOLLOW_MODES.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              role="radio"
+              aria-checked={mode === option.id}
+              disabled={option.id !== 'chords' && !speechOk}
+              onClick={() => chooseMode(option.id)}
+              className={cn(
+                'h-7 rounded-full',
+                mode === option.id ? 'bg-surface-2 text-lyric' : 'text-muted',
+              )}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
       </div>
       <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <Button
-            aria-pressed={listening}
+            aria-pressed={running}
             onPointerDown={prime}
             onClick={listen}
-            className={cn('h-10 min-w-0 flex-1 px-3 lg:max-w-56', listening && 'border-live text-live')}
+            className={cn('h-10 min-w-0 flex-1 px-3 lg:max-w-56', running && 'border-live text-live')}
           >
-            {listening ? <Pause className="size-4 text-live" /> : <Mic className="size-4" />}
-            <span className="truncate">{listening ? 'Pause' : 'Listen'}</span>
+            {running ? <Pause className="size-4 text-live" /> : <Mic className="size-4" />}
+            <span className="truncate">{running ? 'Pause' : 'Listen'}</span>
             <span ref={gateLabel} className="font-mono text-[10px] tracking-wide text-muted uppercase">
-              {listening ? 'Quiet' : 'Off'}
+              {mode === 'lyrics' ? (running ? 'Words' : 'Off') : running ? 'Quiet' : 'Off'}
             </span>
           </Button>
           <Button size="icon" className="size-10 lg:hidden" aria-label="Previous chord" disabled={atStart} onClick={() => onStep(-1)}>
@@ -363,19 +408,29 @@ export function StagePerformanceBar({
   );
 }
 
-function readLyricAssist(): boolean {
+const FOLLOW_MODES: { id: FollowMode; label: string }[] = [
+  { id: 'chords', label: 'Chords' },
+  { id: 'both', label: 'Both' },
+  { id: 'lyrics', label: 'Lyrics' },
+];
+
+type FollowMode = 'chords' | 'both' | 'lyrics';
+
+function readFollowMode(): FollowMode {
   try {
-    return localStorage.getItem('chordify.lyricAssist') !== 'off';
+    const saved = localStorage.getItem('chordify.followMode');
+    if (saved === 'chords' || saved === 'both' || saved === 'lyrics') return saved;
+    return localStorage.getItem('chordify.lyricAssist') === 'off' ? 'chords' : 'both';
   } catch {
-    return true;
+    return 'both';
   }
 }
 
-function writeLyricAssist(enabled: boolean): void {
+function writeFollowMode(mode: FollowMode): void {
   try {
-    localStorage.setItem('chordify.lyricAssist', enabled ? 'on' : 'off');
+    localStorage.setItem('chordify.followMode', mode);
   } catch {
-    // The toggle still applies for this visit when storage is blocked.
+    // The choice still applies for this visit when storage is blocked.
   }
 }
 

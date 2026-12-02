@@ -12,9 +12,15 @@ export interface LyricHit {
   phrase: boolean;
 }
 
+export interface LyricWord {
+  chordIndex: number;
+  text: string;
+}
+
 export interface LyricStatus {
   supported: boolean;
   listening: boolean;
+  error: string | null;
 }
 
 type SpeechResultEvent = {
@@ -35,8 +41,8 @@ interface BrowserSpeechRecognition extends EventTarget {
 
 type SpeechCtor = new () => BrowserSpeechRecognition;
 
-export function lyricAnchors(lines: DisplayLine[]): LyricAnchor[] {
-  const groups = new Map<number, string[]>();
+export function lyricWords(lines: DisplayLine[]): LyricWord[] {
+  const words: LyricWord[] = [];
   let chordIndex = -1;
   for (const line of lines) {
     if (line.kind !== 'lyrics') continue;
@@ -44,12 +50,20 @@ export function lyricAnchors(lines: DisplayLine[]): LyricAnchor[] {
       if (word.chordIndex != null) chordIndex = word.chordIndex;
       const text = normalizeToken(word.text);
       if (chordIndex < 0 || !text) continue;
-      const words = groups.get(chordIndex) ?? [];
-      words.push(text);
-      groups.set(chordIndex, words);
+      words.push({ chordIndex, text });
     }
   }
-  return [...groups.entries()].map(([index, words]) => ({ chordIndex: index, words }));
+  return words;
+}
+
+export function lyricAnchors(lines: DisplayLine[]): LyricAnchor[] {
+  const groups = new Map<number, string[]>();
+  for (const word of lyricWords(lines)) {
+    const list = groups.get(word.chordIndex) ?? [];
+    list.push(word.text);
+    groups.set(word.chordIndex, list);
+  }
+  return [...groups.entries()].map(([chordIndex, words]) => ({ chordIndex, words }));
 }
 
 export function normalizeToken(word: string): string {
@@ -64,22 +78,48 @@ export function wordsMatch(spoken: string, lyric: string): boolean {
   if (!spoken || !lyric) return false;
   if (spoken === lyric) return true;
   if (spoken.length < 4 || lyric.length < 4) return false;
-  return levenshtein(spoken, lyric) <= 1;
+  if (levenshtein(spoken, lyric) <= 1) return true;
+  const gap = Math.abs(spoken.length - lyric.length);
+  if (gap === 0 || gap > 2) return false;
+  return spoken.endsWith(lyric) || spoken.startsWith(lyric) || lyric.endsWith(spoken) || lyric.startsWith(spoken);
 }
 
-export function matchLyric(anchors: LyricAnchor[], index: number, tokens: string[], now: number): LyricHit | null {
-  const spoken = tokens.map(normalizeToken).filter(Boolean);
-  if (spoken.length === 0) return null;
-  const phrase = matchPhrase(anchors, index, spoken, now);
-  if (phrase) return phrase;
-  const last = spoken[spoken.length - 1] ?? '';
-  const window = anchors.filter((anchor) => anchor.chordIndex === index + 1 || anchor.chordIndex === index + 2);
-  for (const anchor of window) {
-    if (anchor.words.some((word) => wordsMatch(last, word))) {
-      return { chordIndex: anchor.chordIndex, word: last, at: now, phrase: false };
+export function matchLyric(words: LyricWord[], index: number, tokens: string[], now: number): LyricHit | null {
+  const spoken = tokens.map(normalizeToken).filter((token) => token.length >= 4);
+  const last = spoken.at(-1);
+  if (!last) return null;
+  const previous = spoken.at(-2);
+  let best: LyricHit | null = null;
+  const consider = (chordIndex: number) => {
+    if (chordIndex <= index || chordIndex > index + 4) return;
+    if (best && chordIndex >= best.chordIndex) return;
+    best = { chordIndex, word: last, at: now, phrase: chordIndex > index + 1 };
+  };
+
+  for (let cursor = 0; cursor < words.length; cursor += 1) {
+    const word = words[cursor];
+    const next = words[cursor + 1];
+    if (!word) continue;
+    if (wordsMatch(last, word.text)) consider(word.chordIndex);
+    if (!next) continue;
+    const joined = word.text + next.text;
+    if (!wordsMatch(last, joined)) continue;
+    const ahead = [word.chordIndex, next.chordIndex].filter((chord) => chord > index);
+    if (ahead.length === 0) continue;
+    const target = word.text.length < 4 && next.text.length >= 4 ? next.chordIndex : Math.min(...ahead);
+    consider(target);
+  }
+
+  if (previous) {
+    for (let cursor = 0; cursor < words.length - 1; cursor += 1) {
+      const left = words[cursor];
+      const right = words[cursor + 1];
+      if (!left || !right || !wordsMatch(previous, left.text) || !wordsMatch(last, right.text)) continue;
+      const ahead = [left.chordIndex, right.chordIndex].filter((chord) => chord > index);
+      if (ahead.length > 0) consider(Math.min(...ahead));
     }
   }
-  return null;
+  return best;
 }
 
 export function speechRecognitionAvailable(): boolean {
@@ -89,13 +129,16 @@ export function speechRecognitionAvailable(): boolean {
 export class LyricFollower {
   onMatch: ((hit: LyricHit) => void) | null = null;
   onWord: ((word: string) => void) | null = null;
+  onTranscript: ((transcript: string) => void) | null = null;
   onStatus: ((status: LyricStatus) => void) | null = null;
 
   private recognition: BrowserSpeechRecognition | null = null;
-  private anchors: LyricAnchor[] = [];
+  private words: LyricWord[] = [];
   private index = 0;
   private want = false;
   private supported = speechRecognitionAvailable();
+  private error: string | null = null;
+  private restartTimer = 0;
 
   constructor() {
     const Ctor = speechCtor();
@@ -107,21 +150,24 @@ export class LyricFollower {
     recognition.onresult = (event) => this.onResult(event);
     recognition.onend = () => {
       if (!this.want) return;
-      this.startEngine();
+      window.clearTimeout(this.restartTimer);
+      this.restartTimer = window.setTimeout(() => {
+        if (this.want) this.startEngine();
+      }, 300);
     };
     recognition.onerror = (event) => {
       if (event.error === 'no-speech' || event.error === 'aborted') return;
-      if (event.error === 'not-allowed' || event.error === 'service-not-allowed' || event.error === 'network') {
-        this.supported = false;
+      this.error = speechError(event.error);
+      if (event.error === 'not-allowed' || event.error === 'audio-capture' || event.error === 'service-not-allowed') {
         this.want = false;
-        this.emit();
       }
+      this.emit();
     };
     this.recognition = recognition;
   }
 
-  setLyrics(anchors: LyricAnchor[]): void {
-    this.anchors = anchors;
+  setLyrics(words: LyricWord[]): void {
+    this.words = words;
   }
 
   setIndex(index: number): void {
@@ -131,9 +177,11 @@ export class LyricFollower {
   start(): void {
     if (!this.recognition || !this.supported) {
       this.supported = false;
+      this.error = 'This browser has no speech recognition. Chrome on a computer is the reliable one.';
       this.emit();
       return;
     }
+    this.error = null;
     this.want = true;
     this.startEngine();
     this.emit();
@@ -141,6 +189,7 @@ export class LyricFollower {
 
   stop(): void {
     this.want = false;
+    window.clearTimeout(this.restartTimer);
     try {
       this.recognition?.stop();
     } catch {
@@ -168,41 +217,36 @@ export class LyricFollower {
 
   private onResult(event: SpeechResultEvent): void {
     const chunks: string[] = [];
-    for (let index = event.resultIndex; index < event.results.length; index += 1) {
+    for (let index = 0; index < event.results.length; index += 1) {
       const transcript = event.results[index]?.[0]?.transcript ?? '';
       if (transcript) chunks.push(transcript);
     }
-    const tokens = chunks.join(' ').split(/\s+/);
+    const transcript = chunks.join(' ').replace(/\s+/g, ' ').trim();
+    const tokens = transcript.split(/\s+/).slice(-8);
+    this.error = null;
+    this.onTranscript?.(transcript);
     const last = tokens.map(normalizeToken).filter(Boolean).at(-1);
     if (last) this.onWord?.(last);
-    const hit = matchLyric(this.anchors, this.index, tokens, Date.now());
+    const hit = matchLyric(this.words, this.index, tokens, Date.now());
     if (hit) this.onMatch?.(hit);
+    this.emit();
   }
 
   private emit(): void {
-    this.onStatus?.({ supported: this.supported, listening: this.want && this.supported });
+    this.onStatus?.({
+      supported: this.supported,
+      listening: this.want && this.supported,
+      error: this.error,
+    });
   }
 }
 
-function matchPhrase(anchors: LyricAnchor[], index: number, spoken: string[], now: number): LyricHit | null {
-  const sequence = anchors
-    .filter((anchor) => anchor.chordIndex === index + 2 || anchor.chordIndex === index + 3)
-    .flatMap((anchor) => anchor.words.map((word) => ({ chordIndex: anchor.chordIndex, word })));
-  if (sequence.length < 2 || spoken.length < 2) return null;
-  const recent = spoken.slice(-4);
-  for (let spokenIndex = 0; spokenIndex < recent.length - 1; spokenIndex += 1) {
-    for (let lyricIndex = 0; lyricIndex < sequence.length - 1; lyricIndex += 1) {
-      const first = recent[spokenIndex] ?? '';
-      const second = recent[spokenIndex + 1] ?? '';
-      const left = sequence[lyricIndex];
-      const right = sequence[lyricIndex + 1];
-      if (!left || !right) continue;
-      if (wordsMatch(first, left.word) && wordsMatch(second, right.word)) {
-        return { chordIndex: right.chordIndex, word: second, at: now, phrase: true };
-      }
-    }
-  }
-  return null;
+function speechError(code: string): string {
+  if (code === 'not-allowed') return 'Speech permission was blocked. Allow the microphone, then tap Listen again.';
+  if (code === 'audio-capture') return 'The chord mic is holding the input. Switch to Lyrics so speech can use it.';
+  if (code === 'network') return 'Speech recognition needs a network connection in this browser.';
+  if (code === 'service-not-allowed') return 'Speech recognition is turned off in this browser.';
+  return 'Speech recognition stopped. Tap Listen to try again.';
 }
 
 function levenshtein(left: string, right: string): number {

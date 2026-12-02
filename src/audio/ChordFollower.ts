@@ -190,7 +190,7 @@ export function mixChroma(sustain: number[], onset: number[], flux: number): num
 export function stepMatcher(state: MatcherState, observation: MatcherObservation): MatcherDecision {
   const index = clampIndex(state.index, observation.templates.length);
   const lyric = freshLyric(observation.lyric);
-  if (lyric?.phrase && (lyric.chordIndex === index + 2 || lyric.chordIndex === index + 3)) {
+  if (lyric && lyric.chordIndex > index && lyric.chordIndex <= index + 4) {
     return moved(index, lyric.chordIndex - index, observation.templates.length, 1);
   }
   const onsetAgeMs = observation.flux >= ONSET_FLUX ? 0 : state.onsetAgeMs + observation.dt;
@@ -230,10 +230,6 @@ export function stepMatcher(state: MatcherState, observation: MatcherObservation
     nextConfidence: simNext,
     hearingNext: simNext > simCurrent,
   };
-
-  if (lyric && !lyric.phrase && lyric.chordIndex === index + 1 && simNext >= LYRIC_CONFIDENCE) {
-    return moved(index, 1, observation.templates.length, simNext);
-  }
 
   const identical = Boolean(nextTemplate) && cosineSimilarity(currentTemplate, nextTemplate) >= REPEAT_TEMPLATE_SIMILARITY;
   const chordOnly =
