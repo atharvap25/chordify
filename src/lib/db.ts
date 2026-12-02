@@ -1,4 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import { isReferenceTrace, type ReferenceTrace } from '../audio/referenceTrace';
 import { songCapo, songRevision } from './capo';
 import { DEMO_SONG_IDS, catalogRevision, loadCatalog } from './songbook';
 import type { ImportCounts, Setlist, Song } from '../types';
@@ -23,10 +24,14 @@ interface ChordifyDB extends DBSchema {
     key: string;
     value: MetaRow;
   };
+  references: {
+    key: string;
+    value: ReferenceTrace;
+  };
 }
 
 const DB_NAME = 'chordify';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let database: Promise<IDBPDatabase<ChordifyDB>> | null = null;
 let syncPromise: Promise<void> | null = null;
@@ -43,6 +48,9 @@ export function getDB(): Promise<IDBPDatabase<ChordifyDB>> {
       if (!db.objectStoreNames.contains('meta')) {
         db.createObjectStore('meta', { keyPath: 'key' });
       }
+      if (!db.objectStoreNames.contains('references')) {
+        db.createObjectStore('references', { keyPath: 'songId' });
+      }
     },
   }).catch((error: unknown) => {
     database = null;
@@ -56,6 +64,17 @@ export async function loadLibrary(): Promise<{ songs: Song[]; setlists: Setlist[
   const db = await getDB();
   const [songs, setlists] = await Promise.all([db.getAll('songs'), db.getAll('setlists')]);
   return { songs: songs.map(normalizeSong), setlists };
+}
+
+export async function loadReference(songId: string): Promise<ReferenceTrace | null> {
+  const db = await getDB();
+  const stored = await db.get('references', songId);
+  return isReferenceTrace(stored) ? stored : null;
+}
+
+export async function saveReference(trace: ReferenceTrace): Promise<void> {
+  const db = await getDB();
+  await db.put('references', trace);
 }
 
 export async function persistSong(song: Song): Promise<void> {

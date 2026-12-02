@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Mic, Pause, SlidersHorizontal } from 'lucide-react';
 import { ChordFollower, currentMicBlock, levelsToCalibration, type FollowerFrame, type MicBlock } from '../audio/ChordFollower';
 import { LyricFollower, lyricLineStarts, speechRecognitionAvailable, type LyricWord } from '../audio/LyricFollower';
+import { REFERENCE_HOP_HZ, downloadReference, referenceFilename, type ReferenceFrame, type ReferenceTrace } from '../audio/referenceTrace';
+import { loadReference, saveReference } from '../lib/db';
 import { StageControls } from './StageControls';
 import { Button, StepControl, cn } from './ui';
 
@@ -26,6 +28,8 @@ export function StagePerformanceBar({
   scrollOffset,
   onScrollOffset,
   lyrics,
+  songId,
+  songTitle,
 }: {
   chords: string[];
   /** Sounding chords for the microphone. Defaults to the shapes on screen. */
@@ -46,6 +50,8 @@ export function StagePerformanceBar({
   scrollOffset: number;
   onScrollOffset: (value: number) => void;
   lyrics: LyricWord[];
+  songId: string;
+  songTitle: string;
 }) {
   const followerRef = useRef<ChordFollower | null>(null);
   const lyricRef = useRef<LyricFollower | null>(null);
@@ -72,6 +78,8 @@ export function StagePerformanceBar({
   const [transcript, setTranscript] = useState('');
   const [matchedWord, setMatchedWord] = useState('—');
   const [speechNote, setSpeechNote] = useState('');
+  const [recording, setRecording] = useState(false);
+  const [referenceLoaded, setReferenceLoaded] = useState(false);
   const [calPhase, setCalPhase] = useState<'idle' | 'quiet' | 'strum'>('idle');
   const modeRef = useRef(mode);
   const runningRef = useRef(running);
@@ -80,6 +88,12 @@ export function StagePerformanceBar({
   const quietSamples = useRef<number[]>([]);
   const strumSamples = useRef<number[]>([]);
   const calToken = useRef(0);
+  const recordingRef = useRef(false);
+  const recordFrames = useRef<ReferenceFrame[]>([]);
+  const recordStarted = useRef(0);
+  const lastRecordAt = useRef(0);
+  const songIdRef = useRef(songId);
+  const songTitleRef = useRef(songTitle);
   const heard = listenChords ?? chords;
   const atStart = chords.length === 0 || index <= 0;
   const atEnd = chords.length === 0 || index >= chords.length - 1;
@@ -96,6 +110,8 @@ export function StagePerformanceBar({
   runningRef.current = running;
   lyricsRef.current = lyrics;
   calPhaseRef.current = calPhase;
+  songIdRef.current = songId;
+  songTitleRef.current = songTitle;
   paintRef.current = paintFrame;
 
   useEffect(() => {
@@ -103,6 +119,7 @@ export function StagePerformanceBar({
     const lyric = new LyricFollower();
     followerRef.current = follower;
     lyricRef.current = lyric;
+    lyric.attach(follower.engine);
     const storedFloor = readNoiseFloor();
     if (storedFloor > 0) follower.setNoiseFloor(storedFloor);
     lyric.setLyrics(lyricsRef.current);
@@ -111,8 +128,7 @@ export function StagePerformanceBar({
       setMatchedWord(hit.word);
       follower.noteLyric(hit);
       follower.hearVocal(hit.at);
-      const far = hit.phrase && (hit.chordIndex <= indexRef.current - 1 || hit.chordIndex > indexRef.current + 4);
-      if (modeRef.current !== 'lyrics' && !far) return;
+      if (modeRef.current !== 'lyrics') return;
       if (hit.chordIndex === indexRef.current) return;
       indexRef.current = hit.chordIndex;
       lyric.setIndex(hit.chordIndex);
@@ -126,13 +142,24 @@ export function StagePerformanceBar({
     };
     lyric.onStatus = (status) => {
       setSpeechOk(status.supported);
-      setSpeechNote(status.error ?? '');
-      if (modeRef.current === 'lyrics') setRunning(status.listening);
+      setSpeechNote(status.error ?? status.detail ?? '');
+      if (modeRef.current === 'lyrics' && (status.listening || status.detail)) setRunning(true);
+      if (modeRef.current === 'lyrics' && status.error) setRunning(false);
     };
     follower.onFrame = (frame) => {
       paintRef.current(frame);
       if (calPhaseRef.current === 'quiet') quietSamples.current.push(frame.rms);
       if (calPhaseRef.current === 'strum') strumSamples.current.push(frame.rms);
+      if (!recordingRef.current) return;
+      const now = performance.now();
+      if (now - lastRecordAt.current < 1000 / REFERENCE_HOP_HZ) return;
+      lastRecordAt.current = now;
+      recordFrames.current.push({
+        t: Math.round(now - recordStarted.current),
+        cens: frame.chroma.slice(),
+        vocal: frame.vocal,
+        chordIndex: indexRef.current,
+      });
     };
     follower.onAdvance = (next) => onIndexRef.current(next);
     follower.onStatus = (status) => {
@@ -147,6 +174,26 @@ export function StagePerformanceBar({
       followerRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    recordingRef.current = false;
+    setRecording(false);
+    recordFrames.current = [];
+    let cancelled = false;
+    void loadReference(songId)
+      .then((trace) => {
+        if (cancelled) return;
+        followerRef.current?.setReference(trace);
+        setReferenceLoaded(Boolean(trace));
+        if (trace) setSpeechNote('Rehearsal fingerprint loaded.');
+      })
+      .catch(() => {
+        if (!cancelled) setSpeechNote('Could not load the rehearsal fingerprint.');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [songId]);
 
   useEffect(() => {
     const follower = followerRef.current;
@@ -239,19 +286,24 @@ export function StagePerformanceBar({
     const follower = followerRef.current;
     const lyric = lyricRef.current;
     if (!follower || !lyric) return;
+    follower.prepareFromGesture();
     if (next === 'lyrics') {
-      follower.release();
+      follower.setMatching(false);
       lyric.start();
+      void follower.start();
       return;
     }
-    follower.prepareFromGesture();
+    follower.setMatching(true);
     if (next === 'chords') {
       lyric.stop();
       void follower.start();
       return;
     }
     void follower.start().then(() => {
-      if (modeRef.current === 'both' && runningRef.current) lyric.start();
+      if (modeRef.current === 'both' && runningRef.current) {
+        lyric.start();
+        void follower.engine.reinforceRawInput();
+      }
     });
   }
 
@@ -291,7 +343,7 @@ export function StagePerformanceBar({
     const result = levelsToCalibration(quietSamples.current, strumSamples.current);
     setCalPhase('idle');
     calPhaseRef.current = 'idle';
-    follower.setMatching(true);
+    follower.setMatching(mode !== 'lyrics');
     if (!result) {
       setSpeechNote('Could not hear a chord above the room. Move closer and calibrate again.');
     } else {
@@ -301,15 +353,18 @@ export function StagePerformanceBar({
       setSpeechNote(`Calibrated for this room. Sensitivity ${Math.round(result.sensitivity * 100)}.`);
     }
     if (mode === 'lyrics') {
-      follower.release();
       if (wasRunning) lyric.start();
       else {
+        follower.pause();
         runningRef.current = false;
         setRunning(false);
       }
       return;
     }
-    if (mode === 'both') lyric.start();
+    if (mode === 'both') {
+      lyric.start();
+      void follower.engine.reinforceRawInput();
+    }
   }
 
   function chooseMode(next: FollowMode) {
@@ -322,6 +377,47 @@ export function StagePerformanceBar({
     if (next === 'lyrics') setBlock(null);
     if (!runningRef.current) return;
     applyEngines(next);
+  }
+
+  async function toggleRecord() {
+    if (calPhaseRef.current !== 'idle') return;
+    if (recordingRef.current) {
+      recordingRef.current = false;
+      setRecording(false);
+      const frames = recordFrames.current;
+      recordFrames.current = [];
+      if (frames.length < 5) {
+        setSpeechNote('Recording was too short to save.');
+        return;
+      }
+      const trace: ReferenceTrace = {
+        app: 'chordify',
+        kind: 'ref',
+        version: 1,
+        songId: songIdRef.current,
+        hopHz: REFERENCE_HOP_HZ,
+        frames,
+      };
+      try {
+        await saveReference(trace);
+      } catch {
+        setSpeechNote('Could not save the rehearsal fingerprint.');
+        return;
+      }
+      if (songIdRef.current !== trace.songId) return;
+      followerRef.current?.setReference(trace);
+      downloadReference(trace, referenceFilename(songTitleRef.current, trace.songId));
+      setReferenceLoaded(true);
+      setSpeechNote('Saved a rehearsal fingerprint for this song.');
+      return;
+    }
+    if (!runningRef.current) listen();
+    recordFrames.current = [];
+    recordStarted.current = performance.now();
+    lastRecordAt.current = 0;
+    recordingRef.current = true;
+    setRecording(true);
+    setSpeechNote('Recording a rehearsal fingerprint…');
   }
 
   return (
@@ -354,15 +450,27 @@ export function StagePerformanceBar({
               </>
             )}
           </p>
-          <button
-            type="button"
-            onPointerDown={prime}
-            onClick={() => void calibrate()}
-            disabled={calPhase !== 'idle'}
-            className="shrink-0 rounded-full border border-line px-2.5 py-1 text-[11px] font-semibold text-muted"
-          >
-            {calPhase === 'idle' ? 'Calibrate' : 'Listening'}
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onPointerDown={prime}
+              onClick={() => void toggleRecord()}
+              disabled={calPhase !== 'idle'}
+              aria-pressed={recording}
+              className="rounded-full border border-line px-2.5 py-1 text-[11px] font-semibold text-muted"
+            >
+              {recording ? 'Save ref' : referenceLoaded ? 'Re-record' : 'Record ref'}
+            </button>
+            <button
+              type="button"
+              onPointerDown={prime}
+              onClick={() => void calibrate()}
+              disabled={calPhase !== 'idle'}
+              className="rounded-full border border-line px-2.5 py-1 text-[11px] font-semibold text-muted"
+            >
+              {calPhase === 'idle' ? 'Calibrate' : 'Listening'}
+            </button>
+          </div>
         </div>
         {speechNote ? <p className="text-[11px] leading-4 text-mark">{speechNote}</p> : null}
         <div role="radiogroup" aria-label="Follow mode" className="grid grid-cols-3 rounded-full border border-line p-0.5 text-[11px] font-semibold">

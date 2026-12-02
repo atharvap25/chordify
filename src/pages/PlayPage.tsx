@@ -183,6 +183,8 @@ export function PlayPage() {
             scrollOffset={scrollOffset}
             onScrollOffset={setScrollOffset}
             lyrics={lyrics}
+            songId={song.id}
+            songTitle={song.title}
           />
         </div>
       </footer>
