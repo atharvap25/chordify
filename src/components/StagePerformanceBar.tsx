@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Mic, Pause, SlidersHorizontal } from 'lucide-react';
-import { ChordFollower, currentMicBlock, type FollowerFrame, type MicBlock } from '../audio/ChordFollower';
+import { ChordFollower, currentMicBlock, levelsToCalibration, type FollowerFrame, type MicBlock } from '../audio/ChordFollower';
 import { LyricFollower, speechRecognitionAvailable, type LyricWord } from '../audio/LyricFollower';
 import { StageControls } from './StageControls';
 import { Button, StepControl, cn } from './ui';
@@ -68,9 +68,14 @@ export function StagePerformanceBar({
   const [speechOk, setSpeechOk] = useState(speechRecognitionAvailable);
   const [transcript, setTranscript] = useState('');
   const [speechNote, setSpeechNote] = useState('');
+  const [calPhase, setCalPhase] = useState<'idle' | 'quiet' | 'strum'>('idle');
   const modeRef = useRef(mode);
   const runningRef = useRef(running);
   const lyricsRef = useRef(lyrics);
+  const calPhaseRef = useRef(calPhase);
+  const quietSamples = useRef<number[]>([]);
+  const strumSamples = useRef<number[]>([]);
+  const calToken = useRef(0);
   const heard = listenChords ?? chords;
   const atStart = chords.length === 0 || index <= 0;
   const atEnd = chords.length === 0 || index >= chords.length - 1;
@@ -86,6 +91,7 @@ export function StagePerformanceBar({
   modeRef.current = mode;
   runningRef.current = running;
   lyricsRef.current = lyrics;
+  calPhaseRef.current = calPhase;
   paintRef.current = paintFrame;
 
   useEffect(() => {
@@ -93,6 +99,8 @@ export function StagePerformanceBar({
     const lyric = new LyricFollower();
     followerRef.current = follower;
     lyricRef.current = lyric;
+    const storedFloor = readNoiseFloor();
+    if (storedFloor > 0) follower.setNoiseFloor(storedFloor);
     lyric.setLyrics(lyricsRef.current);
     lyric.onMatch = (hit) => {
       if (modeRef.current === 'chords' || hit.chordIndex <= indexRef.current) return;
@@ -110,13 +118,18 @@ export function StagePerformanceBar({
       setSpeechNote(status.error ?? '');
       if (modeRef.current === 'lyrics') setRunning(status.listening);
     };
-    follower.onFrame = (frame) => paintRef.current(frame);
+    follower.onFrame = (frame) => {
+      paintRef.current(frame);
+      if (calPhaseRef.current === 'quiet') quietSamples.current.push(frame.rms);
+      if (calPhaseRef.current === 'strum') strumSamples.current.push(frame.rms);
+    };
     follower.onAdvance = (next) => onIndexRef.current(next);
     follower.onStatus = (status) => {
       setBlock(status.block);
       if (modeRef.current !== 'lyrics') setRunning(status.listening);
     };
     return () => {
+      calToken.current += 1;
       lyric.dispose();
       lyricRef.current = null;
       follower.dispose();
@@ -188,6 +201,7 @@ export function StagePerformanceBar({
   }
 
   function listen() {
+    if (calPhaseRef.current !== 'idle') return;
     const follower = followerRef.current;
     const lyric = lyricRef.current;
     if (!follower || !lyric) return;
@@ -225,7 +239,65 @@ export function StagePerformanceBar({
     });
   }
 
+  async function calibrate() {
+    const follower = followerRef.current;
+    const lyric = lyricRef.current;
+    if (!follower || !lyric || calPhaseRef.current !== 'idle') return;
+    const token = calToken.current + 1;
+    calToken.current = token;
+    const alive = () => calToken.current === token;
+    const mode = modeRef.current;
+    const wasRunning = runningRef.current;
+    if (mode !== 'chords') lyric.stop();
+    follower.prepareFromGesture();
+    follower.setMatching(false);
+    runningRef.current = true;
+    setRunning(true);
+    setSpeechNote('');
+    await follower.start();
+    if (!alive()) return;
+    if (!follower.isListening) {
+      follower.setMatching(true);
+      runningRef.current = false;
+      setRunning(false);
+      return;
+    }
+    quietSamples.current = [];
+    setCalPhase('quiet');
+    calPhaseRef.current = 'quiet';
+    await wait(1400);
+    if (!alive()) return;
+    strumSamples.current = [];
+    setCalPhase('strum');
+    calPhaseRef.current = 'strum';
+    await wait(2000);
+    if (!alive()) return;
+    const result = levelsToCalibration(quietSamples.current, strumSamples.current);
+    setCalPhase('idle');
+    calPhaseRef.current = 'idle';
+    follower.setMatching(true);
+    if (!result) {
+      setSpeechNote('Could not hear a chord above the room. Move closer and calibrate again.');
+    } else {
+      follower.setNoiseFloor(result.noiseFloor);
+      writeNoiseFloor(result.noiseFloor);
+      onSensitivity(Math.round(result.sensitivity * 100));
+      setSpeechNote(`Calibrated for this room. Sensitivity ${Math.round(result.sensitivity * 100)}.`);
+    }
+    if (mode === 'lyrics') {
+      follower.release();
+      if (wasRunning) lyric.start();
+      else {
+        runningRef.current = false;
+        setRunning(false);
+      }
+      return;
+    }
+    if (mode === 'both') lyric.start();
+  }
+
   function chooseMode(next: FollowMode) {
+    if (calPhaseRef.current !== 'idle') return;
     setMode(next);
     modeRef.current = next;
     writeFollowMode(next);
@@ -239,15 +311,36 @@ export function StagePerformanceBar({
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-col gap-1.5">
-        <p className="truncate font-mono text-[11px] text-muted" aria-live="polite">
-          {mode !== 'lyrics' ? (
-            <>
-              Heard <span ref={heardChordRef} className="text-lyric">{current}</span>
-              <span className="text-faint"> · </span>
-            </>
-          ) : null}
-          <span className="text-lyric">{transcript ? `“${transcript}”` : mode === 'chords' ? 'Chords only' : running ? 'Listening for words…' : 'Words off'}</span>
-        </p>
+        <div className="flex items-center justify-between gap-2">
+          <p className="min-w-0 truncate font-mono text-[11px] text-muted" aria-live="polite">
+            {calPhase === 'quiet' ? (
+              <span className="text-lyric">Stay quiet. Measuring the room…</span>
+            ) : calPhase === 'strum' ? (
+              <span className="text-lyric">Strum one chord and let it ring.</span>
+            ) : (
+              <>
+                {mode !== 'lyrics' ? (
+                  <>
+                    Heard <span ref={heardChordRef} className="text-lyric">{current}</span>
+                    <span className="text-faint"> · </span>
+                  </>
+                ) : null}
+                <span className="text-lyric">
+                  {transcript ? `“${transcript}”` : mode === 'chords' ? 'Chords only' : running ? 'Listening for words…' : 'Words off'}
+                </span>
+              </>
+            )}
+          </p>
+          <button
+            type="button"
+            onPointerDown={prime}
+            onClick={() => void calibrate()}
+            disabled={calPhase !== 'idle'}
+            className="shrink-0 rounded-full border border-line px-2.5 py-1 text-[11px] font-semibold text-muted"
+          >
+            {calPhase === 'idle' ? 'Calibrate' : 'Listening'}
+          </button>
+        </div>
         {speechNote ? <p className="text-[11px] leading-4 text-mark">{speechNote}</p> : null}
         <div role="radiogroup" aria-label="Follow mode" className="grid grid-cols-3 rounded-full border border-line p-0.5 text-[11px] font-semibold">
           {FOLLOW_MODES.map((option) => (
@@ -256,7 +349,7 @@ export function StagePerformanceBar({
               type="button"
               role="radio"
               aria-checked={mode === option.id}
-              disabled={option.id !== 'chords' && !speechOk}
+              disabled={calPhase !== 'idle' || (option.id !== 'chords' && !speechOk)}
               onClick={() => chooseMode(option.id)}
               className={cn(
                 'h-7 rounded-full',
@@ -415,6 +508,29 @@ const FOLLOW_MODES: { id: FollowMode; label: string }[] = [
 ];
 
 type FollowMode = 'chords' | 'both' | 'lyrics';
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
+}
+
+function readNoiseFloor(): number {
+  try {
+    const value = Number(localStorage.getItem('chordify.noiseFloor'));
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeNoiseFloor(floor: number): void {
+  try {
+    localStorage.setItem('chordify.noiseFloor', String(floor));
+  } catch {
+    // The measured floor still applies until the page is reloaded.
+  }
+}
 
 function readFollowMode(): FollowMode {
   try {

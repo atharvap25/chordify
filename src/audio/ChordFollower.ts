@@ -6,7 +6,9 @@ export const HOLD_COOLDOWN_MS = MIN_HOLD_MS;
 export const ONSET_FLUX = 0.32;
 export const ONSET_WINDOW_MS = 450;
 export const SUSTAIN_MS = 350;
-export const CHORD_ONLY_CONFIDENCE = 0.72;
+export const CHORD_ONLY_CONFIDENCE = 0.5;
+export const SIMILAR_NEIGHBOR = 0.72;
+export const SIMILAR_ONSET_FLUX = 0.18;
 export const CHORD_ONLY_MS = 220;
 export const LYRIC_CONFIDENCE = 0.45;
 export const LYRIC_DECAY_MS = 1800;
@@ -104,6 +106,31 @@ export function hearingGate(sensitivity: number, noiseFloor: number): number {
   const slider = rmsGate(sensitivity);
   if (!(noiseFloor > 0)) return slider * 0.45;
   return Math.min(slider, Math.max(noiseFloor * 2.2, slider * 0.2));
+}
+
+export interface MicCalibration {
+  /** 0 to 1, same scale as `setSensitivity`. */
+  sensitivity: number;
+  noiseFloor: number;
+}
+
+/** Turn a quiet room sample and a strum sample into a gate that sits between them. */
+export function levelsToCalibration(quiet: number[], played: number[]): MicCalibration | null {
+  const noise = percentile(quiet, 0.5);
+  const typical = percentile(played, 0.9);
+  const peak = percentile(played, 1);
+  const strum = typical > noise * 2.8 ? typical : peak;
+  if (!(noise > 0) || !(strum > noise * 2.8)) return null;
+  const target = Math.min(strum * 0.55, Math.max(noise * 2.4, 0.004));
+  const sensitivity = clamp01((0.045 - target) / 0.041);
+  return { sensitivity, noiseFloor: noise };
+}
+
+function percentile(values: number[], fraction: number): number {
+  const sorted = values.filter((value) => value > 0).sort((left, right) => left - right);
+  if (sorted.length === 0) return 0;
+  const index = Math.min(sorted.length - 1, Math.max(0, Math.round((sorted.length - 1) * fraction)));
+  return sorted[index] ?? 0;
 }
 
 export function rmsEnergy(time: ArrayLike<number>): number {
@@ -212,11 +239,14 @@ export function stepMatcher(state: MatcherState, observation: MatcherObservation
 
   const currentTemplate = observation.templates[index] ?? emptyChroma();
   const nextTemplate = observation.templates[index + 1];
+  const afterTemplate = observation.templates[index + 2];
   const simCurrent = cosineSimilarity(observation.chroma, currentTemplate);
   const simNext = nextTemplate ? cosineSimilarity(observation.chroma, nextTemplate) : 0;
+  const neighborSim = nextTemplate ? cosineSimilarity(currentTemplate, nextTemplate) : 0;
+  const similar = neighborSim >= SIMILAR_NEIGHBOR;
   const ahead = Boolean(nextTemplate) && simNext >= simCurrent + observation.margin;
   const sustainMs = ahead ? state.sustainMs + observation.dt : 0;
-  const confirmMs = simNext >= CHORD_ONLY_CONFIDENCE ? state.confirmMs + observation.dt : 0;
+  const confirmMs = ahead && simNext >= CHORD_ONLY_CONFIDENCE ? state.confirmMs + observation.dt : 0;
   const heldMs = state.heldMs + observation.dt;
   const onset = onsetAgeMs <= ONSET_WINDOW_MS;
   const base = {
@@ -231,16 +261,28 @@ export function stepMatcher(state: MatcherState, observation: MatcherObservation
     hearingNext: simNext > simCurrent,
   };
 
-  const identical = Boolean(nextTemplate) && cosineSimilarity(currentTemplate, nextTemplate) >= REPEAT_TEMPLATE_SIMILARITY;
-  const chordOnly =
-    !identical &&
+  const simAfter = afterTemplate ? cosineSimilarity(observation.chroma, afterTemplate) : 0;
+  const afterIsDifferent = afterTemplate ? cosineSimilarity(currentTemplate, afterTemplate) < SIMILAR_NEIGHBOR : false;
+  const skipTwin =
+    similar &&
+    afterIsDifferent &&
     heldMs >= MIN_HOLD_MS &&
+    observation.flux >= ONSET_FLUX &&
+    simAfter >= 0.62 &&
+    simAfter >= simCurrent + 0.12 &&
+    simAfter >= simNext + observation.margin;
+  if (skipTwin) return moved(index, 2, observation.templates.length, simAfter);
+
+  const heard = Math.max(simCurrent, simNext);
+  const similarStrum = similar && heldMs >= MIN_HOLD_MS && observation.flux >= SIMILAR_ONSET_FLUX && heard >= LYRIC_CONFIDENCE;
+  const distinct =
+    !similar &&
+    heldMs >= MIN_HOLD_MS &&
+    ahead &&
     simNext >= CHORD_ONLY_CONFIDENCE &&
     confirmMs >= CHORD_ONLY_MS &&
-    ahead &&
     (onset || sustainMs >= SUSTAIN_MS);
-  const repeated = identical && heldMs >= MIN_HOLD_MS && onset && simCurrent >= LYRIC_CONFIDENCE;
-  if (chordOnly || repeated) return moved(index, 1, observation.templates.length, identical ? simCurrent : simNext);
+  if (similarStrum || distinct) return moved(index, 1, observation.templates.length, similar ? heard : simNext);
   return { ...base, advancedBy: 0 };
 }
 
@@ -255,6 +297,8 @@ export class ChordFollower {
   private lyric: LyricCue | null = null;
   private sensitivity = 0.55;
   private noiseFloor = 0;
+  private calibratedFloor = 0;
+  private matching = true;
   private margin = CONFIDENCE_MARGIN;
   private listening = false;
   private wantCapture = false;
@@ -297,6 +341,21 @@ export class ChordFollower {
 
   setSensitivity(sensitivity: number): void {
     this.sensitivity = clamp01(sensitivity);
+  }
+
+  setNoiseFloor(floor: number): void {
+    const next = Number.isFinite(floor) && floor > 0 ? floor : 0;
+    this.calibratedFloor = next;
+    this.noiseFloor = next;
+  }
+
+  /** Frames keep flowing, but chords do not advance. Used while measuring the room. */
+  setMatching(enabled: boolean): void {
+    this.matching = enabled;
+  }
+
+  get isListening(): boolean {
+    return this.listening;
   }
 
   noteLyric(cue: Omit<LyricCue, 'now'> | null, now = Date.now()): void {
@@ -394,7 +453,7 @@ export class ChordFollower {
     this.time = new Float32Array(analyser.fftSize);
     this.listening = true;
     this.block = null;
-    this.noiseFloor = 0;
+    this.noiseFloor = this.calibratedFloor;
     this.matcher = freshMatcher(this.matcher.index);
     this.armLoop();
     this.emitStatus();
@@ -416,7 +475,7 @@ export class ChordFollower {
     this.stream?.getTracks().forEach((track) => track.stop());
     this.stream = null;
     this.analyser = null;
-    this.noiseFloor = 0;
+    this.noiseFloor = this.calibratedFloor;
     const context = this.context;
     this.context = null;
     if (context && context.state !== 'closed') void context.close();
@@ -465,6 +524,11 @@ export class ChordFollower {
     analyser.getFloatTimeDomainData(this.time);
     const { chroma, flux } = this.readSpectrum(this.freq, context.sampleRate, analyser.fftSize);
     const rms = rmsEnergy(this.time);
+    if (!this.matching) {
+      const gated = rms < hearingGate(this.sensitivity, this.noiseFloor);
+      this.onFrame?.({ chroma, rms, flux, confidence: 0, nextConfidence: 0, hearingNext: false, gated });
+      return;
+    }
     this.noiseFloor = nextNoiseFloor(this.noiseFloor, rms);
     const gated = rms < hearingGate(this.sensitivity, this.noiseFloor);
     const now = Date.now();

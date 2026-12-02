@@ -74,6 +74,30 @@ export function normalizeToken(word: string): string {
     .replace(/[^a-z0-9']+/g, '');
 }
 
+/** Consonant skeleton. Sung vowels stretch and get misheard; the consonants usually survive. */
+export function singKey(word: string): string {
+  let text = normalizeToken(word).replace(/[^a-z]/g, '');
+  text = text.replace(/(.)\1+/g, '$1');
+  if (!text) return '';
+  text = text.replace(/th/g, 't').replace(/ph/g, 'f').replace(/sh|ch/g, 'x').replace(/ck/g, 'k');
+  const first = text[0] ?? '';
+  const rest = text.slice(1).replace(/[aeiouyhw]/g, '');
+  return (first + rest).replace(/(.)\1+/g, '$1');
+}
+
+export function sungMatch(spoken: string, lyric: string): boolean {
+  if (wordsMatch(spoken, lyric)) return true;
+  const left = singKey(spoken);
+  const right = singKey(lyric);
+  if (left.length < 3 || right.length < 3) return false;
+  if (left === right) return true;
+  const gap = Math.abs(left.length - right.length);
+  if (gap <= 2 && (left.startsWith(right) || right.startsWith(left) || left.endsWith(right) || right.endsWith(left))) {
+    return true;
+  }
+  return left[0] === right[0] && levenshtein(left, right) <= 1;
+}
+
 export function wordsMatch(spoken: string, lyric: string): boolean {
   if (!spoken || !lyric) return false;
   if (spoken === lyric) return true;
@@ -85,10 +109,11 @@ export function wordsMatch(spoken: string, lyric: string): boolean {
 }
 
 export function matchLyric(words: LyricWord[], index: number, tokens: string[], now: number): LyricHit | null {
-  const spoken = tokens.map(normalizeToken).filter((token) => token.length >= 4);
+  const spoken = tokens.map(normalizeToken).filter((token) => token.length >= 3 && !isHum(token));
   const last = spoken.at(-1);
   if (!last) return null;
   const previous = spoken.at(-2);
+  const forms = previous && previous.length >= 2 ? [last, previous + last] : [last];
   let best: LyricHit | null = null;
   const consider = (chordIndex: number) => {
     if (chordIndex <= index || chordIndex > index + 4) return;
@@ -99,11 +124,11 @@ export function matchLyric(words: LyricWord[], index: number, tokens: string[], 
   for (let cursor = 0; cursor < words.length; cursor += 1) {
     const word = words[cursor];
     const next = words[cursor + 1];
-    if (!word) continue;
-    if (wordsMatch(last, word.text)) consider(word.chordIndex);
-    if (!next) continue;
+    if (!word || isHum(word.text)) continue;
+    if (forms.some((form) => sungMatch(form, word.text))) consider(word.chordIndex);
+    if (!next || isHum(next.text)) continue;
     const joined = word.text + next.text;
-    if (!wordsMatch(last, joined)) continue;
+    if (!forms.some((form) => sungMatch(form, joined))) continue;
     const ahead = [word.chordIndex, next.chordIndex].filter((chord) => chord > index);
     if (ahead.length === 0) continue;
     const target = word.text.length < 4 && next.text.length >= 4 ? next.chordIndex : Math.min(...ahead);
@@ -114,7 +139,8 @@ export function matchLyric(words: LyricWord[], index: number, tokens: string[], 
     for (let cursor = 0; cursor < words.length - 1; cursor += 1) {
       const left = words[cursor];
       const right = words[cursor + 1];
-      if (!left || !right || !wordsMatch(previous, left.text) || !wordsMatch(last, right.text)) continue;
+      if (!left || !right || isHum(left.text) || isHum(right.text)) continue;
+      if (!sungMatch(previous, left.text) || !sungMatch(last, right.text)) continue;
       const ahead = [left.chordIndex, right.chordIndex].filter((chord) => chord > index);
       if (ahead.length > 0) consider(Math.min(...ahead));
     }
@@ -239,6 +265,10 @@ export class LyricFollower {
       error: this.error,
     });
   }
+}
+
+function isHum(token: string): boolean {
+  return /^(m+|hm+|mmhm+|la+|na+|ah+|oh+|oo+|ha+)$/.test(token);
 }
 
 function speechError(code: string): string {
