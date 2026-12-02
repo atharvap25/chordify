@@ -10,14 +10,13 @@ export function StageControls({
   onChangeFont: (next: number) => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <div className="flex items-center gap-1" role="group" aria-label="Lyric size">
-        <Button aria-label="Smaller lyrics" onClick={() => onChangeFont(Math.max(18, fontSize - 2))}>
-          A−
+    <div className="flex items-center gap-1">
+      <div className="flex items-center" role="group" aria-label="Lyric size">
+        <Button size="icon" className="size-10 rounded-r-none" aria-label="Smaller lyrics" onClick={() => onChangeFont(Math.max(18, fontSize - 2))}>
+          <span className="text-xs">A−</span>
         </Button>
-        <span className="w-10 text-center font-mono text-sm text-muted">{fontSize}</span>
-        <Button aria-label="Larger lyrics" onClick={() => onChangeFont(Math.min(52, fontSize + 2))}>
-          A+
+        <Button size="icon" className="size-10 rounded-l-none border-l-0" aria-label="Larger lyrics" onClick={() => onChangeFont(Math.min(52, fontSize + 2))}>
+          <span className="text-sm">A+</span>
         </Button>
       </div>
       <WakeLockButton />
@@ -28,19 +27,16 @@ export function StageControls({
 function WakeLockButton() {
   const { active, supported, error, toggle } = useWakeLock();
   return (
-    <div className="flex flex-col items-end gap-1">
-      <Button
-        aria-pressed={active}
-        aria-label="Toggle screen wake lock"
-        disabled={!supported}
-        onClick={toggle}
-        className={cn(active && 'border-mark text-mark')}
-      >
-        <Sun className={cn('size-4', active && 'text-mark')} />
-        {active ? 'Awake' : 'Wake lock'}
-      </Button>
-      {error ? <p className="max-w-48 text-right text-xs text-muted">{error}</p> : null}
-      {!supported ? <p className="max-w-48 text-right text-xs text-muted">Wake lock unavailable</p> : null}
-    </div>
+    <Button
+      size="icon"
+      className={cn('size-10', active && 'border-mark text-mark')}
+      aria-pressed={active}
+      aria-label={error || (active ? 'Screen stays awake' : 'Keep the screen awake')}
+      title={error || undefined}
+      disabled={!supported}
+      onClick={toggle}
+    >
+      <Sun className={cn('size-4', active && 'text-mark')} />
+    </Button>
   );
 }

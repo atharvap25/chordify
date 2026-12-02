@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { SetlistBoard } from '../components/SetlistBoard';
 import { Button, buttonClass, cn, fieldClass } from '../components/ui';
 import { useLibrary } from '../context/LibraryContext';
-import { compareTitles, formatKey, formatPlayed } from '../lib/format';
+import { compareTitles, formatKey } from '../lib/format';
 
 type LibraryTab = 'songs' | 'setlists';
 
@@ -75,31 +75,22 @@ export function LibraryPage() {
             </div>
           ) : (
             visibleSongs.map((song) => (
-              <article key={song.id} className="rounded-2xl border border-line bg-surface p-4">
-                <div className="flex items-start gap-3">
-                  <div className="min-w-0 flex-1">
-                    <h2 className="truncate font-display text-lg font-semibold">
-                      <Link to={`/play/${song.id}`} className="hover:text-mark">
-                        {song.title}
-                      </Link>
-                    </h2>
-                    <p className="mt-1 truncate text-sm text-muted">{song.artist || 'Unknown artist'}</p>
-                  </div>
-                  <span className="rounded-lg border border-line bg-stage px-2 py-1 font-mono text-sm text-mark">
-                    {formatKey(song)}
-                  </span>
-                </div>
-                <div className="mt-4 flex items-center justify-between gap-3">
-                  <p className="text-sm text-muted">{formatPlayed(song.lastPlayedAt)}</p>
-                  <div className="flex gap-2">
-                    <Link to={`/edit/${song.id}`} className={buttonClass('ghost', 'sm')}>
-                      Edit
+              <article key={song.id} className="flex items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2.5 sm:gap-3 sm:px-4">
+                <div className="min-w-0 flex-1">
+                  <h2 className="truncate font-display text-base font-semibold sm:text-lg">
+                    <Link to={`/play/${song.id}`} className="hover:text-mark">
+                      {song.title}
                     </Link>
-                    <Link to={`/play/${song.id}`} className={buttonClass('primary', 'sm')}>
-                      Play
-                    </Link>
-                  </div>
+                  </h2>
+                  <p className="truncate text-sm text-muted">{song.artist || 'Unknown artist'}</p>
                 </div>
+                <span className="shrink-0 font-mono text-xs text-mark sm:text-sm">{formatKey(song)}</span>
+                <Link to={`/edit/${song.id}`} className={buttonClass('ghost', 'sm')}>
+                  Edit
+                </Link>
+                <Link to={`/play/${song.id}`} className={cn(buttonClass('primary', 'sm'), 'px-3')}>
+                  Play
+                </Link>
               </article>
             ))
           )}

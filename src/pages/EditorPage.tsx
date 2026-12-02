@@ -4,7 +4,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { ChordPalette } from '../components/ChordPalette';
 import { StageLyrics } from '../components/StageLyrics';
 import { MissingState } from '../components/MissingState';
-import { Button, ConfirmDialog, TextField, cn } from '../components/ui';
+import { Button, ConfirmDialog, StepControl, TextField, cn } from '../components/ui';
 import { useLibrary } from '../context/LibraryContext';
 import { readCapo, writeCapoDirective } from '../lib/capo';
 import { KEYS } from '../lib/chords';
@@ -105,6 +105,12 @@ function EditorForm({ song }: { song: Song | null }) {
     const next = clearChord(body, selected);
     setSelected(selected + next.length - body.length);
     setBody(next);
+  }
+
+  function applyCapo(nextCapo: number) {
+    const next = readCapo(nextCapo);
+    setCapo(next);
+    setBody((current) => writeCapoDirective(current, next));
   }
 
   function shiftKey(steps: number) {
@@ -218,23 +224,17 @@ function EditorForm({ song }: { song: Song | null }) {
               ))}
             </datalist>
           </div>
-          <div className="w-28">
-            <TextField
-              label="Capo"
-              type="number"
-              inputMode="numeric"
-              min={0}
-              max={11}
-              value={capo}
-              onChange={(event) => {
-                const next = readCapo(event.target.value);
-                setCapo(next);
-                setBody((current) => writeCapoDirective(current, next));
-              }}
-              className="font-mono"
-            />
-          </div>
-          <div className="flex items-center gap-2 pb-1">
+          <StepControl
+            label="Capo"
+            value={String(capo)}
+            decreaseLabel="Capo down one fret"
+            increaseLabel="Capo up one fret"
+            decreaseDisabled={capo <= 0}
+            increaseDisabled={capo >= 11}
+            onDecrease={() => applyCapo(capo - 1)}
+            onIncrease={() => applyCapo(capo + 1)}
+          />
+          <div className="flex items-center gap-2">
             <Button aria-label="Transpose down a semitone" onClick={() => shiftKey(-1)}>
               −1
             </Button>
@@ -243,11 +243,6 @@ function EditorForm({ song }: { song: Song | null }) {
             </Button>
           </div>
         </div>
-        {capo > 0 ? (
-          <p className="mt-2 text-sm text-muted">
-            Capo {capo}. The chords stay the shapes you fret. They sound {capo} {capo === 1 ? 'fret' : 'frets'} higher.
-          </p>
-        ) : null}
 
         <div className="mt-5 grid grid-cols-2 rounded-xl border border-line bg-surface p-1 lg:hidden" role="tablist" aria-label="Editor mode">
           <button

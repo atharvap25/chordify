@@ -20,6 +20,63 @@ export function buttonClass(variant: ButtonVariant = 'ghost', size: ButtonSize =
   );
 }
 
+export function StepControl({
+  label,
+  value,
+  onDecrease,
+  onIncrease,
+  decreaseLabel,
+  increaseLabel,
+  decreaseDisabled,
+  increaseDisabled,
+  onValueClick,
+  valueLabel,
+}: {
+  label: string;
+  value: string;
+  onDecrease: () => void;
+  onIncrease: () => void;
+  decreaseLabel: string;
+  increaseLabel: string;
+  decreaseDisabled?: boolean;
+  increaseDisabled?: boolean;
+  onValueClick?: () => void;
+  valueLabel?: string;
+}) {
+  return (
+    <div className="flex items-center" role="group" aria-label={label}>
+      <Button
+        size="icon"
+        className="size-10 rounded-r-none"
+        aria-label={decreaseLabel}
+        disabled={decreaseDisabled}
+        onClick={onDecrease}
+      >
+        −
+      </Button>
+      <button
+        type="button"
+        className="h-10 min-w-14 border-y border-line bg-surface px-2 text-center disabled:opacity-100"
+        onClick={onValueClick}
+        disabled={!onValueClick}
+        aria-label={valueLabel ?? `${label} ${value}`}
+      >
+        <span className="block text-[10px] leading-none tracking-wide text-muted uppercase">{label}</span>
+        <span className="mt-0.5 block font-mono text-sm leading-none text-mark">{value}</span>
+      </button>
+      <Button
+        size="icon"
+        className="size-10 rounded-l-none"
+        aria-label={increaseLabel}
+        disabled={increaseDisabled}
+        onClick={onIncrease}
+      >
+        +
+      </Button>
+    </div>
+  );
+}
+
 export function Button({
   variant = 'ghost',
   size = 'md',

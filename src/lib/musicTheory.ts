@@ -150,19 +150,28 @@ export function transposeChordPro(
   semitones: number,
   currentKey = 'C',
 ): { body: string; key: string } {
-  const steps = clampSemitones(semitones);
+  return shiftChordPro(source, clampSemitones(semitones), currentKey);
+}
+
+/** Shift a chart by any number of frets. Capo changes can land outside the ±6 transpose buttons. */
+export function shiftChordPro(
+  source: string,
+  semitones: number,
+  currentKey = 'C',
+): { body: string; key: string } {
+  const steps = Number.isFinite(semitones) ? Math.trunc(semitones) : 0;
   const fromKey = currentKey.trim() || 'C';
   if (steps === 0) return { body: source, key: fromKey };
-  const key = transposeKey(fromKey, steps);
+  const key = shiftKey(fromKey, steps);
   const body = source
     .replace(/\[([^\]]+)\]/g, (full, inner: string) => {
       const label = inner.trim();
       if (!isChordSymbol(label)) return full;
-      return `[${transposeChordSymbol(label, steps, key)}]`;
+      return `[${shiftChordSymbol(label, steps, key)}]`;
     })
     .replace(/\{(key|k)(\s*:\s*)([^}]*)\}/gi, (_full, name: string, separator: string, value: string) => {
       const written = value.trim() || fromKey;
-      return `{${name}${separator}${transposeKey(written, steps)}}`;
+      return `{${name}${separator}${shiftKey(written, steps)}}`;
     });
   return { body, key };
 }

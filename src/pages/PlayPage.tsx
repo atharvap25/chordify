@@ -2,14 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Pencil } from 'lucide-react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { MissingState } from '../components/MissingState';
-import { StageControls } from '../components/StageControls';
 import { StageLyrics } from '../components/StageLyrics';
 import { StagePerformanceBar } from '../components/StagePerformanceBar';
 import { Button, buttonClass } from '../components/ui';
 import { useLibrary } from '../context/LibraryContext';
+import { lyricAnchors } from '../audio/LyricFollower';
 import { parseChordPro } from '../lib/chordpro';
-import { formatKey } from '../lib/format';
-import { shiftChordSymbol, transposeChordPro } from '../lib/musicTheory';
+import { shiftChordPro, shiftChordSymbol, shiftKey } from '../lib/musicTheory';
 
 export function PlayPage() {
   const { id } = useParams();
@@ -27,23 +26,38 @@ export function PlayPage() {
   const inSet = Boolean(setlist) && index >= 0;
 
   const songId = song?.id ?? null;
+  const chartCapo = song?.capo ?? 0;
   const [semitones, setSemitones] = useState(0);
+  const [liveCapo, setLiveCapo] = useState(chartCapo);
+  const [trackedSong, setTrackedSong] = useState(songId);
   const [cursorIndex, setCursorIndex] = useState(0);
+  if (trackedSong !== songId) {
+    setTrackedSong(songId);
+    setSemitones(0);
+    setLiveCapo(chartCapo);
+    setCursorIndex(0);
+  }
   const [sensitivity, setSensitivity] = useState(() => readStored('chordify.micSensitivity', 55, 0, 100));
   const [scrollOffset, setScrollOffset] = useState(() => readStored('chordify.scrollOffset', 35, 15, 60));
   const previousSong = useRef<string | null | undefined>(undefined);
+  const showingThisSong = trackedSong === songId;
+  const activeSemitones = showingThisSong ? semitones : 0;
+  const activeCapo = showingThisSong ? liveCapo : chartCapo;
+  const shapeShift = activeSemitones + chartCapo - activeCapo;
   const rendered = useMemo(() => {
     if (!song) return { body: '', key: '' };
-    if (semitones === 0) return { body: song.body, key: song.key };
-    return transposeChordPro(song.body, semitones, song.key || 'C');
-  }, [semitones, song]);
+    return shiftChordPro(song.body, shapeShift, song.key || 'C');
+  }, [shapeShift, song]);
+  const concertKey = song ? shiftKey(song.key || 'C', activeSemitones) || '—' : '—';
   const chart = useMemo(() => parseChordPro(rendered.body), [rendered.body]);
   const chordSymbols = useMemo(() => chart.chords.map((event) => event.chord), [chart]);
-  const capo = song?.capo ?? 0;
-  const shapeKey = rendered.key || song?.key || 'C';
+  const anchors = useMemo(() => lyricAnchors(chart.lines), [chart]);
   const heardSymbols = useMemo(
-    () => (capo === 0 ? chordSymbols : chordSymbols.map((chord) => shiftChordSymbol(chord, capo, shapeKey))),
-    [capo, chordSymbols, shapeKey],
+    () =>
+      activeCapo === 0
+        ? chordSymbols
+        : chordSymbols.map((chord) => shiftChordSymbol(chord, activeCapo, concertKey === '—' ? 'C' : concertKey)),
+    [activeCapo, chordSymbols, concertKey],
   );
   const stepChord = useCallback(
     (delta: number) => {
@@ -54,11 +68,6 @@ export function PlayPage() {
     },
     [chordSymbols.length],
   );
-
-  useEffect(() => {
-    setSemitones(0);
-    setCursorIndex(0);
-  }, [songId]);
 
   useEffect(() => {
     writeFontSize(fontSize);
@@ -104,16 +113,13 @@ export function PlayPage() {
   return (
     <div className="min-h-dvh">
       <header className="sticky top-0 z-20 border-b border-line bg-stage px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-3">
-        <div className="mx-auto flex max-w-3xl items-center gap-2">
+        <div className="mx-auto flex max-w-3xl items-center gap-2 lg:max-w-4xl">
           <Link to="/" aria-label="Back to library" className={buttonClass('ghost', 'icon')}>
             <ArrowLeft className="size-4" />
           </Link>
           <div className="min-w-0 flex-1">
             <p className="truncate font-display font-semibold">{song.title}</p>
-            <p className="truncate text-xs text-muted">
-              {song.artist || 'Unknown artist'}
-              {` · ${formatKey(song)}`}
-            </p>
+            <p className="truncate text-xs text-muted">{song.artist || 'Unknown artist'}</p>
           </div>
           <Link to={`/edit/${song.id}`} aria-label="Edit chart" className={buttonClass('ghost', 'icon')}>
             <Pencil className="size-4" />
@@ -121,23 +127,8 @@ export function PlayPage() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-3xl px-4 py-6 pb-[75vh]">
-        <div className="flex items-end justify-between gap-4">
-          <div className="min-w-0">
-            <h1 className="font-display text-3xl font-semibold tracking-tight">{song.title}</h1>
-            <p className="mt-2 text-muted">{song.artist || 'Unknown artist'}</p>
-          </div>
-          <div className="text-right">
-            <p className="font-mono text-xl text-mark">{rendered.key || song.key || '—'}</p>
-            <p className="font-mono text-xs text-muted">{formatOffset(semitones)}</p>
-          </div>
-        </div>
-        {capo > 0 ? (
-          <p className="mt-3 text-sm text-muted">
-            Capo {capo}. Fret these chords as written. They sound {capo} {capo === 1 ? 'fret' : 'frets'} higher.
-          </p>
-        ) : null}
-        <div className="mt-8">
+      <main className="mx-auto max-w-3xl px-4 pt-4 pb-[68vh] lg:max-w-4xl lg:pt-6">
+        <div>
           {rendered.body.trim() ? (
             <StageLyrics
               source={rendered.body}
@@ -158,7 +149,7 @@ export function PlayPage() {
       </main>
 
       <footer className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-stage px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-        <div className="mx-auto flex max-w-3xl flex-col gap-3">
+        <div className="mx-auto flex max-w-3xl flex-col gap-2 lg:max-w-4xl">
           {inSet && setlist ? (
             <div className="flex items-center gap-2">
               <Button disabled={!previousId} onClick={() => openInSet(previousId)}>
@@ -179,24 +170,24 @@ export function PlayPage() {
             index={cursorIndex}
             onIndex={setCursorIndex}
             onStep={stepChord}
-            semitones={semitones}
+            semitones={activeSemitones}
             onTranspose={(delta) => setSemitones((value) => Math.max(-6, Math.min(6, value + delta)))}
-            soundingKey={rendered.key || song.key || '—'}
+            soundingKey={concertKey}
+            capo={activeCapo}
+            chartCapo={chartCapo}
+            onCapo={(next) => setLiveCapo(Math.max(0, Math.min(11, next)))}
+            fontSize={fontSize}
+            onChangeFont={setFontSize}
             sensitivity={sensitivity}
             onSensitivity={setSensitivity}
             scrollOffset={scrollOffset}
             onScrollOffset={setScrollOffset}
+            anchors={anchors}
           />
-          <StageControls fontSize={fontSize} onChangeFont={setFontSize} />
         </div>
       </footer>
     </div>
   );
-}
-
-function formatOffset(semitones: number): string {
-  if (semitones === 0) return 'written';
-  return semitones > 0 ? `+${semitones}` : `${semitones}`;
 }
 
 function readStored(key: string, fallback: number, min: number, max: number): number {
