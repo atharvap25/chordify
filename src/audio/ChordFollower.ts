@@ -5,20 +5,29 @@ export const HOLD_COOLDOWN_MS = 700;
 export const CONFIRM_FRAMES = 3;
 export const CONFIDENCE_MARGIN = 0.08;
 export const LOOKAHEAD_SIMILARITY = 0.62;
+export const LOOKAHEAD_STEPS = 8;
+export const SKIP_MARGIN = 0.06;
 export const ONSET_FLUX = 0.32;
+export const PASSING_ONSET_FLUX = 0.22;
+export const PASSING_ONSET_MS = 280;
+export const PASSING_SIMILARITY = 0.78;
 export const REPEAT_TEMPLATE_SIMILARITY = 0.98;
+export const QUIET_RESET_MS = 220;
 export const BANDPASS_LOW_HZ = 80;
-export const BANDPASS_HIGH_HZ = 1100;
+export const BANDPASS_HIGH_HZ = 2500;
 export const CHROMA_LOW_HZ = 75;
-export const CHROMA_HIGH_HZ = 1100;
+export const CHROMA_HIGH_HZ = 2500;
+export const PEAK_FLOOR = 0.08;
 
 const PITCH_CLASSES = 12;
 
 export interface MatcherState {
   index: number;
-  nextStreak: number;
-  lookStreak: number;
+  /** Absolute chord index being confirmed, or -1 when nothing is pending. */
+  candidate: number;
+  streak: number;
   heldMs: number;
+  quietMs: number;
 }
 
 export interface MatcherObservation {
@@ -63,6 +72,21 @@ export function currentMicBlock(): MicBlock | null {
 export function rmsGate(sensitivity: number): number {
   const amount = clamp01(sensitivity);
   return 0.045 - amount * 0.041;
+}
+
+/** Follow the quiet level of the room without letting a strum become the new floor. */
+export function nextNoiseFloor(floor: number, rms: number): number {
+  if (!Number.isFinite(rms) || rms <= 0) return floor > 0 ? floor : 0;
+  if (!(floor > 0)) return rms;
+  if (rms < floor) return floor * 0.6 + rms * 0.4;
+  return floor * 0.997 + Math.min(rms, floor * 4) * 0.003;
+}
+
+/** Open the gate down toward the room noise. The sensitivity slider is still the ceiling. */
+export function hearingGate(sensitivity: number, noiseFloor: number): number {
+  const slider = rmsGate(sensitivity);
+  if (!(noiseFloor > 0)) return slider * 0.45;
+  return Math.min(slider, Math.max(noiseFloor * 2.2, slider * 0.2));
 }
 
 export function rmsEnergy(time: ArrayLike<number>): number {
@@ -120,70 +144,82 @@ export function extractChroma(power: ArrayLike<number>, sampleRate: number, fftS
   const binHz = sampleRate / fftSize;
   const start = Math.max(1, Math.ceil(CHROMA_LOW_HZ / binHz));
   const end = Math.min(power.length - 1, Math.floor(CHROMA_HIGH_HZ / binHz));
+  let peak = 0;
+  for (let bin = start; bin <= end; bin += 1) peak = Math.max(peak, power[bin] ?? 0);
+  if (peak <= 0) return chroma;
+  const floor = peak * PEAK_FLOOR;
   for (let bin = start; bin <= end; bin += 1) {
-    const weight = power[bin];
+    const weight = power[bin] ?? 0;
+    if (weight < floor || !isSpectralPeak(power, bin)) continue;
     const freq = bin * binHz;
-    if (weight <= 0 || freq <= 0) continue;
+    if (freq <= 0) continue;
     const midi = 12 * Math.log2(freq / 440) + 69;
     chroma[mod12(Math.round(midi))] += weight;
   }
   return l2normalize(chroma);
 }
 
+export function mixChroma(sustain: number[], onset: number[], flux: number): number[] {
+  if (flux < 0.12) return sustain;
+  let energy = 0;
+  for (const value of onset) energy += value;
+  if (energy <= 0) return sustain;
+  const mixed = sustain.map((value, index) => value * 0.6 + (onset[index] ?? 0) * 0.4);
+  return l2normalize(mixed);
+}
+
+export function confirmFrames(distance: number): number {
+  return CONFIRM_FRAMES + Math.min(2, Math.max(0, distance - 1));
+}
+
 export function stepMatcher(state: MatcherState, observation: MatcherObservation): MatcherDecision {
   const index = clampIndex(state.index, observation.templates.length);
   if (observation.gated || observation.templates.length === 0) {
+    const quietMs = state.quietMs + observation.dt;
+    const reset = observation.templates.length === 0 || quietMs >= QUIET_RESET_MS;
     return {
       index,
-      nextStreak: 0,
-      lookStreak: 0,
+      candidate: reset ? -1 : state.candidate,
+      streak: reset ? 0 : state.streak,
       heldMs: state.heldMs + observation.dt,
+      quietMs: observation.templates.length === 0 ? 0 : quietMs,
       confidence: 0,
       advancedBy: 0,
     };
   }
 
-  const currentTemplate = observation.templates[index] ?? emptyChroma();
-  const nextTemplate = observation.templates[index + 1];
-  const lookTemplate = observation.templates[index + 2];
+  const templates = observation.templates;
+  const currentTemplate = templates[index] ?? emptyChroma();
   const simCurrent = cosineSimilarity(observation.chroma, currentTemplate);
-  const simNext = nextTemplate ? cosineSimilarity(observation.chroma, nextTemplate) : 0;
-  const simLook = lookTemplate ? cosineSimilarity(observation.chroma, lookTemplate) : 0;
-  const repeated = Boolean(nextTemplate) && cosineSimilarity(currentTemplate, nextTemplate) >= REPEAT_TEMPLATE_SIMILARITY;
+  const scores = forwardScores(observation.chroma, templates, index);
+  const step = pickStep(scores, simCurrent, observation.margin, observation.lookaheadThreshold);
+  const heldMs = state.heldMs + observation.dt;
 
-  if (repeated) {
-    const onset =
-      state.heldMs >= HOLD_COOLDOWN_MS && observation.flux >= ONSET_FLUX && simCurrent >= 0.45;
-    if (onset) return moved(index, 1, observation.templates.length, simCurrent);
+  if (step > 0) {
+    const candidate = index + step;
+    const streak = state.candidate === candidate ? state.streak + 1 : 1;
+    if (streak >= confirmFrames(step)) return moved(index, step, templates.length, scores[step - 1] ?? simCurrent);
     return {
       index,
-      nextStreak: 0,
-      lookStreak: 0,
-      heldMs: state.heldMs + observation.dt,
-      confidence: simCurrent,
+      candidate,
+      streak,
+      heldMs,
+      quietMs: 0,
+      confidence: Math.max(simCurrent, scores[step - 1] ?? 0),
       advancedBy: 0,
     };
   }
 
-  const lookStreak =
-    lookTemplate &&
-    simLook >= observation.lookaheadThreshold &&
-    simLook >= simNext + observation.margin &&
-    simLook >= simCurrent + observation.margin
-      ? state.lookStreak + 1
-      : 0;
-  const nextStreak =
-    nextTemplate && simNext >= simCurrent + observation.margin ? state.nextStreak + 1 : 0;
-
-  if (lookStreak >= CONFIRM_FRAMES) return moved(index, 2, observation.templates.length, simLook);
-  if (nextStreak >= CONFIRM_FRAMES) return moved(index, 1, observation.templates.length, simNext);
+  const onsetSkip = skipOnAttack(templates, index, observation, simCurrent, scores, state.heldMs);
+  if (onsetSkip > 0) return moved(index, onsetSkip, templates.length, simCurrent);
 
   return {
     index,
-    nextStreak,
-    lookStreak,
-    heldMs: state.heldMs + observation.dt,
-    confidence: Math.max(simCurrent, simNext, simLook),
+    candidate: -1,
+    streak: 0,
+    heldMs,
+    quietMs: 0,
+    confidence: Math.max(simCurrent, ...scores, 0),
     advancedBy: 0,
   };
 }
@@ -195,8 +231,9 @@ export class ChordFollower {
 
   private chordKey = '';
   private templates: number[][] = [];
-  private matcher: MatcherState = { index: 0, nextStreak: 0, lookStreak: 0, heldMs: 0 };
+  private matcher: MatcherState = { index: 0, candidate: -1, streak: 0, heldMs: 0, quietMs: 0 };
   private sensitivity = 0.55;
+  private noiseFloor = 0;
   private margin = CONFIDENCE_MARGIN;
   private lookaheadThreshold = LOOKAHEAD_SIMILARITY;
   private listening = false;
@@ -229,18 +266,13 @@ export class ChordFollower {
     if (key === this.chordKey) return;
     this.chordKey = key;
     this.templates = chords.map((chord) => chordToPitchClasses(chord));
-    this.matcher = {
-      index: clampIndex(this.matcher.index, this.templates.length),
-      nextStreak: 0,
-      lookStreak: 0,
-      heldMs: 0,
-    };
+    this.matcher = freshMatcher(clampIndex(this.matcher.index, this.templates.length));
   }
 
   setIndex(index: number): void {
     const next = clampIndex(index, this.templates.length);
     if (next === this.matcher.index) return;
-    this.matcher = { index: next, nextStreak: 0, lookStreak: 0, heldMs: 0 };
+    this.matcher = freshMatcher(next);
   }
 
   setSensitivity(sensitivity: number): void {
@@ -326,7 +358,7 @@ export class ChordFollower {
     filter.Q.value = center / (BANDPASS_HIGH_HZ - BANDPASS_LOW_HZ);
     const analyser = context.createAnalyser();
     analyser.fftSize = 8192;
-    analyser.smoothingTimeConstant = 0.65;
+    analyser.smoothingTimeConstant = 0.5;
     source.connect(filter);
     filter.connect(analyser);
     this.analyser = analyser;
@@ -334,7 +366,8 @@ export class ChordFollower {
     this.time = new Float32Array(analyser.fftSize);
     this.listening = true;
     this.block = null;
-    this.matcher = { ...this.matcher, nextStreak: 0, lookStreak: 0, heldMs: 0 };
+    this.noiseFloor = 0;
+    this.matcher = freshMatcher(this.matcher.index);
     this.armLoop();
     this.emitStatus();
   }
@@ -355,6 +388,7 @@ export class ChordFollower {
     this.stream?.getTracks().forEach((track) => track.stop());
     this.stream = null;
     this.analyser = null;
+    this.noiseFloor = 0;
     const context = this.context;
     this.context = null;
     if (context && context.state !== 'closed') void context.close();
@@ -403,7 +437,8 @@ export class ChordFollower {
     analyser.getFloatTimeDomainData(this.time);
     const { chroma, flux } = this.readSpectrum(this.freq, context.sampleRate, analyser.fftSize);
     const rms = rmsEnergy(this.time);
-    const gated = rms < rmsGate(this.sensitivity);
+    this.noiseFloor = nextNoiseFloor(this.noiseFloor, rms);
+    const gated = rms < hearingGate(this.sensitivity, this.noiseFloor);
     const decision = stepMatcher(this.matcher, {
       chroma,
       flux,
@@ -447,8 +482,15 @@ export class ChordFollower {
       this.powers[bin - start] = linear;
     }
     const flux = positiveFlux(this.powers, this.previousPowers);
+    const onset = new Float32Array(power.length);
+    for (let bin = start; bin <= end; bin += 1) {
+      const rise = this.powers[bin - start] - this.previousPowers[bin - start];
+      if (rise > 0) onset[bin] = rise;
+    }
     this.previousPowers.set(this.powers);
-    return { chroma: extractChroma(power, sampleRate, fftSize), flux };
+    const sustain = extractChroma(power, sampleRate, fftSize);
+    const attack = extractChroma(onset, sampleRate, fftSize);
+    return { chroma: mixChroma(sustain, attack, flux), flux };
   }
 
   private fail(block: MicBlock): void {
@@ -464,13 +506,90 @@ export class ChordFollower {
   }
 }
 
+function freshMatcher(index: number): MatcherState {
+  return { index, candidate: -1, streak: 0, heldMs: 0, quietMs: 0 };
+}
+
+function forwardScores(chroma: number[], templates: number[][], index: number): number[] {
+  const last = Math.min(templates.length - 1, index + LOOKAHEAD_STEPS);
+  const scores: number[] = [];
+  for (let cursor = index + 1; cursor <= last; cursor += 1) {
+    scores.push(cosineSimilarity(chroma, templates[cursor] ?? emptyChroma()));
+  }
+  return scores;
+}
+
+function pickStep(scores: number[], simCurrent: number, margin: number, floor: number): number {
+  let best = 0;
+  let bestAdjusted = simCurrent;
+  for (let offset = 0; offset < scores.length; offset += 1) {
+    const distance = offset + 1;
+    const sim = scores[offset] ?? 0;
+    const penalty = (distance - 1) * SKIP_MARGIN;
+    const required = simCurrent + margin + penalty;
+    if (sim < required) continue;
+    if (distance > 1 && sim < floor) continue;
+    let beatsBetween = true;
+    for (let earlier = 0; earlier < offset; earlier += 1) {
+      if (sim < (scores[earlier] ?? 0) + margin) {
+        beatsBetween = false;
+        break;
+      }
+    }
+    if (!beatsBetween) continue;
+    const adjusted = sim - penalty;
+    if (adjusted > bestAdjusted) {
+      bestAdjusted = adjusted;
+      best = distance;
+    }
+  }
+  return best;
+}
+
+function skipOnAttack(
+  templates: number[][],
+  index: number,
+  observation: MatcherObservation,
+  simCurrent: number,
+  scores: number[],
+  heldMs: number,
+): number {
+  const next = templates[index + 1];
+  if (!next || simCurrent < 0.45) return 0;
+  const same = cosineSimilarity(templates[index] ?? emptyChroma(), next);
+  if (same >= REPEAT_TEMPLATE_SIMILARITY) {
+    const onset = heldMs >= HOLD_COOLDOWN_MS && observation.flux >= ONSET_FLUX;
+    return onset ? 1 : 0;
+  }
+  if (!isPassing(templates, index)) return 0;
+  const simNext = scores[0] ?? 0;
+  const onset =
+    heldMs >= PASSING_ONSET_MS && observation.flux >= PASSING_ONSET_FLUX && simCurrent + 0.02 >= simNext;
+  return onset ? 2 : 0;
+}
+
+function isPassing(templates: number[][], index: number): boolean {
+  const current = templates[index];
+  const next = templates[index + 1];
+  const after = templates[index + 2];
+  if (!current || !next || !after) return false;
+  const toNext = cosineSimilarity(current, next);
+  if (toNext >= REPEAT_TEMPLATE_SIMILARITY || toNext < PASSING_SIMILARITY) return false;
+  return cosineSimilarity(current, after) >= PASSING_SIMILARITY;
+}
+
+function isSpectralPeak(power: ArrayLike<number>, bin: number): boolean {
+  const value = power[bin] ?? 0;
+  if (value <= 0) return false;
+  const left = bin > 0 ? (power[bin - 1] ?? 0) : 0;
+  const right = power[bin + 1] ?? 0;
+  return value >= left && value > right;
+}
+
 function moved(index: number, by: number, length: number, confidence: number): MatcherDecision {
   const next = clampIndex(index + by, length);
   return {
-    index: next,
-    nextStreak: 0,
-    lookStreak: 0,
-    heldMs: 0,
+    ...freshMatcher(next),
     confidence,
     advancedBy: next - index,
   };
