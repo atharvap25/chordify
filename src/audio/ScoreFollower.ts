@@ -1,11 +1,18 @@
+import type { ChordProfile } from '../lib/musicTheory';
 import type { ReferenceTrace } from './referenceTrace';
 
-export const WINDOW_BACK = 2;
-export const WINDOW_AHEAD = 6;
-export const CENS_WEIGHT = 0.52;
-export const VOCAL_WEIGHT = 0.3;
-export const TEMPO_WEIGHT = 0.18;
+/** How far behind the cursor a hypothesis may sit. */
+export const WINDOW_BACK = 1;
+/** How far ahead the cursor may look, including one skip. */
+export const WINDOW_AHEAD = 2;
+/** A new chord has to lead this long before the highlight moves. */
+export const COMMIT_MS = 160;
+const ONSET_FLUX = 0.32;
+const CLEAR_MARGIN = 0.12;
+const NO_NEWS = 0.28;
+const DEFAULT_HOLD_MS = 700;
 const LYRIC_DECAY_MS = 1800;
+const ATTACK_BLEND_MS = 180;
 
 export interface LyricAlignment {
   chordIndex: number;
@@ -16,7 +23,12 @@ export interface LyricAlignment {
 }
 
 export interface ScoreObservation {
+  /** Sustain chroma, CENS-smoothed. Scored against the harmonic template. */
   cens: number[];
+  /** Strum chroma, about 80 ms, reset on the attack. Scored against pitch classes. */
+  attack: number[];
+  /** Bass-register chroma. The root lives here. */
+  bass: number[];
   flux: number;
   /** Speech-band energy from the shared 16 kHz hop. */
   vocalEnergy: number;
@@ -39,30 +51,42 @@ export interface ScoreDecision {
   advancedBy: number;
 }
 
-interface Slot {
+interface FollowerState {
   id: number;
   chordIndex: number;
-  cens: number[];
-  vocal: number;
+}
+
+interface Emit {
+  harm: number;
+  bass: number | null;
+  value: number;
 }
 
 /**
- * Online DTW over a short band of song states.
- * With a rehearsal trace, the path walks that recording. Otherwise each state is the sounding chord.
+ * Causal score follower for a known chord chart.
+ * Ambiguous audio walks with the beat. Clear audio can veto that, including a bass note
+ * that is still the chord the player has not left. One hop cannot move the highlight.
  */
 export class ScoreFollower {
-  private templates: number[][] = [];
+  private profiles: ChordProfile[] = [];
   private trace: ReferenceTrace | null = null;
   private holds = new Map<number, number>();
   private position = 0;
   private refPos = 0;
-  private acc = new Map<number, number>();
+  private belief = new Map<number, number>();
   private holdMs = 0;
+  private leadChord = -1;
+  private leadMs = 0;
+  private unmatchedMs = 0;
   private bpm = 0;
+  private beatMs = 0;
   private onsetGaps: number[] = [];
-  private onsetAge = 1000;
-  private wanted = -1;
-  private wantedCount = 0;
+  private onsetAge = 0;
+  private heardOnset = false;
+  private emits: Emit[] = [];
+  private noNews = false;
+  private wall: number | null = null;
+  private lyricCue: LyricAlignment | null = null;
 
   get index(): number {
     return this.position;
@@ -72,213 +96,353 @@ export class ScoreFollower {
     return this.bpm;
   }
 
-  setTemplates(templates: number[][]): void {
-    this.templates = templates;
-    if (templates.length === 0) {
+  setChart(profiles: ChordProfile[]): void {
+    this.profiles = profiles;
+    this.belief.clear();
+    this.emits = [];
+    if (profiles.length === 0) {
       this.position = 0;
-      this.acc.clear();
       return;
     }
-    if (this.position >= templates.length) this.setIndex(templates.length - 1);
+    if (this.position >= profiles.length) this.position = profiles.length - 1;
   }
 
   setReference(trace: ReferenceTrace | null): void {
     this.trace = trace && trace.frames.length > 0 ? trace : null;
     this.holds = this.trace ? holdsFrom(this.trace) : new Map();
-    this.acc.clear();
+    this.belief.clear();
+    this.leadChord = -1;
+    this.leadMs = 0;
+    this.unmatchedMs = 0;
     this.refPos = this.anchorFrame(this.position);
-    this.wanted = -1;
-    this.wantedCount = 0;
+    if (this.profiles.length > 0) this.belief.set(this.anchorId(this.position), 1);
   }
 
   setIndex(index: number): void {
-    const next = clampIndex(index, this.templates.length);
-    if (next === this.position && this.acc.size > 0) return;
+    const next = clampIndex(index, this.profiles.length);
+    if (next === this.position && this.belief.size > 0) return;
     this.position = next;
     this.refPos = this.anchorFrame(next);
-    this.acc.clear();
     this.holdMs = 0;
-    this.wanted = -1;
-    this.wantedCount = 0;
+    this.leadChord = -1;
+    this.leadMs = 0;
+    this.unmatchedMs = 0;
+    this.belief = new Map(this.profiles.length > 0 ? [[this.anchorId(next), 1]] : []);
   }
 
   resetPath(): void {
-    this.acc.clear();
+    this.belief.clear();
     this.holdMs = 0;
-    this.wanted = -1;
-    this.wantedCount = 0;
+    this.leadChord = -1;
+    this.leadMs = 0;
+    this.unmatchedMs = 0;
+    this.heardOnset = false;
+    this.onsetAge = 0;
     this.refPos = this.anchorFrame(this.position);
+    if (this.profiles.length > 0) this.belief.set(this.anchorId(this.position), 1);
   }
 
   step(observation: ScoreObservation): ScoreDecision {
     this.holdMs += observation.dt;
-    this.trackTempo(observation.flux, observation.dt);
+    if (observation.gated) this.onsetAge += observation.dt;
+    else this.trackTempo(observation.flux, observation.dt);
     const lyric = freshLyric(observation.lyric, observation.now);
-    if (observation.gated || this.templates.length === 0) {
+    if (this.profiles.length === 0) return this.decide(0, 0, false, 0);
+    if (lyric && lyric.words >= 3) {
+      const before = this.position;
+      this.commit(lyric.chordIndex);
+      return this.decide(0.9, 0, false, this.position - before);
+    }
+    if (observation.gated) {
+      this.leadChord = -1;
+      this.leadMs = 0;
       return this.decide(0, 0, false, 0);
     }
 
-    const slots = this.candidates(lyric);
-    if (slots.length === 0) return this.decide(0, 0, false, 0);
-    const nextAcc = new Map<number, number>();
-    let best = slots[0] ?? null;
-    let bestCost = Number.POSITIVE_INFINITY;
-    for (const slot of slots) {
-      const local = this.localCost(slot, observation, lyric);
-      const stay = this.acc.get(slot.id);
-      const previous = this.acc.get(slot.id - 1);
-      const skip = this.acc.get(slot.id - 2);
-      const incoming = Math.min(
-        stay ?? Number.POSITIVE_INFINITY,
-        (previous ?? Number.POSITIVE_INFINITY) + 0.02,
-        (skip ?? Number.POSITIVE_INFINITY) + 0.06,
-      );
-      const base = Number.isFinite(incoming) ? incoming : slot.chordIndex === this.position ? 0 : 0.45;
-      const total = base + local;
-      nextAcc.set(slot.id, total);
-      if (!best || total < bestCost) {
-        best = slot;
-        bestCost = total;
-      }
+    this.wall = observation.wall;
+    this.lyricCue = lyric;
+    this.emits = this.profiles.map((profile, index) => this.emitChord(index, observation, profile));
+    let best = 0;
+    for (const emit of this.emits) best = Math.max(best, emit.value);
+    this.noNews = best < NO_NEWS;
+    if (!this.noNews) {
+      const harm = this.emits[this.position]?.harm ?? 0;
+      if (harm < 0.4) this.unmatchedMs += observation.dt;
+      else this.unmatchedMs = 0;
     }
-    let floor = Number.POSITIVE_INFINITY;
-    for (const cost of nextAcc.values()) floor = Math.min(floor, cost);
-    this.acc = new Map([...nextAcc].map(([id, cost]) => [id, cost - floor]));
+
+    const states = this.statesFor();
+    this.forward(states, observation);
     const before = this.position;
-    if (best) this.follow(best, bestCost - floor, lyric);
-    const currentDistance = this.distanceAt(this.position, observation.cens);
-    const nextDistance = this.distanceAt(this.position + 1, observation.cens);
-    return this.decide(1 - currentDistance, 1 - nextDistance, nextDistance + 0.05 < currentDistance, this.position - before);
+    const hearingNext = this.follow(states, observation.dt);
+    const current = this.emits[this.position]?.value ?? 0;
+    const next = this.emits[this.position + 1]?.value ?? 0;
+    this.wall = null;
+    this.lyricCue = null;
+    return this.decide(current, next, hearingNext, this.position - before);
   }
 
-  private follow(best: Slot, bestCost: number, lyric: LyricAlignment | null): void {
-    const confirmed = Boolean(lyric && lyric.words >= 3 && lyric.chordIndex === best.chordIndex);
-    if (best.chordIndex === this.position) {
-      this.refPos = best.id;
-      this.wanted = -1;
-      this.wantedCount = 0;
-      return;
+  private follow(states: FollowerState[], dt: number): boolean {
+    const mass = this.chordMass(states);
+    let winner = this.position;
+    let winMass = -1;
+    for (const [chord, value] of mass) {
+      if (value > winMass) {
+        winMass = value;
+        winner = chord;
+      }
     }
-    const currentCost = this.bestCostFor(this.position);
-    if (!confirmed && !(bestCost + 0.05 < currentCost)) {
-      this.wanted = -1;
-      this.wantedCount = 0;
-      return;
+    const posMass = mass.get(this.position) ?? 0;
+    if (winner === this.position || winMass < posMass + 0.04) {
+      this.leadChord = -1;
+      this.leadMs = 0;
+      const frame = this.bestFrame(this.position, states);
+      if (frame != null) this.refPos = frame;
+      return false;
     }
-    if (confirmed) {
-      this.commit(best);
-      return;
-    }
-    if (this.wanted === best.chordIndex) this.wantedCount += 1;
+    if (this.leadChord === winner) this.leadMs += dt;
     else {
-      this.wanted = best.chordIndex;
-      this.wantedCount = 1;
+      this.leadChord = winner;
+      this.leadMs = dt;
     }
-    if (this.wantedCount >= 2) this.commit(best);
+    const hearingNext = winner === this.position + 1 && this.leadMs >= 60;
+    if (this.leadMs >= COMMIT_MS) this.commit(winner);
+    return hearingNext && this.position !== winner;
   }
 
-  private commit(slot: Slot): void {
-    this.position = slot.chordIndex;
-    this.refPos = slot.id;
+  private commit(chordIndex: number): void {
+    const next = clampIndex(chordIndex, this.profiles.length);
+    this.position = next;
+    this.refPos = this.anchorFrame(next);
     this.holdMs = 0;
-    this.wanted = -1;
-    this.wantedCount = 0;
+    this.leadChord = -1;
+    this.leadMs = 0;
+    this.unmatchedMs = 0;
+    this.belief = new Map([[this.anchorId(next), 1]]);
   }
 
-  private candidates(lyric: LyricAlignment | null): Slot[] {
-    const low = this.position - WINDOW_BACK;
-    const high = this.position + WINDOW_AHEAD;
-    const confirmed = lyric && lyric.words >= 3 ? lyric.chordIndex : null;
-    const inBand = (chordIndex: number) => (chordIndex >= low && chordIndex <= high) || chordIndex === confirmed;
-    if (this.trace) {
-      const slots: Slot[] = [];
-      const frames = this.trace.frames;
-      for (let id = 0; id < frames.length; id += 1) {
-        const frame = frames[id];
-        if (!frame || !inBand(frame.chordIndex)) continue;
-        slots.push({ id, chordIndex: frame.chordIndex, cens: frame.cens, vocal: frame.vocal });
+  private statesFor(): FollowerState[] {
+    const low = Math.max(0, this.position - WINDOW_BACK);
+    const high = Math.min(this.profiles.length - 1, this.position + WINDOW_AHEAD);
+    if (!this.trace) {
+      const states: FollowerState[] = [];
+      for (let index = low; index <= high; index += 1) states.push({ id: index, chordIndex: index });
+      return states;
+    }
+    const frames = this.trace.frames;
+    const states: FollowerState[] = [];
+    for (let id = 0; id < frames.length; id += 1) {
+      const frame = frames[id];
+      if (!frame || frame.chordIndex < low || frame.chordIndex > high) continue;
+      if (frame.chordIndex === this.position && (id < this.refPos - 8 || id > this.refPos + 15)) continue;
+      if (frame.chordIndex > this.position && id > this.refPos + 80) continue;
+      if (frame.chordIndex < this.position && id < this.refPos - 40) continue;
+      states.push({ id, chordIndex: frame.chordIndex });
+    }
+    if (states.some((state) => state.chordIndex === this.position)) return states;
+    const fallback: FollowerState[] = [];
+    for (let index = low; index <= high; index += 1) {
+      fallback.push({ id: this.anchorFrame(index), chordIndex: index });
+    }
+    return fallback;
+  }
+
+  private forward(states: FollowerState[], observation: ScoreObservation): void {
+    const byChord = new Map<number, FollowerState[]>();
+    for (const state of states) {
+      const list = byChord.get(state.chordIndex) ?? [];
+      list.push(state);
+      byChord.set(state.chordIndex, list);
+    }
+    let sources = states.filter((state) => (this.belief.get(state.id) ?? 0) > 0);
+    if (sources.length === 0) {
+      const anchor = states.find((state) => state.chordIndex === this.position) ?? states[0];
+      if (!anchor) return;
+      this.belief = new Map([[anchor.id, 1]]);
+      sources = [anchor];
+    }
+    const incoming = new Map<number, number>();
+    for (const from of sources) {
+      const prev = this.belief.get(from.id) ?? 0;
+      if (prev <= 0) continue;
+      let chordSum = 0;
+      const weights: { chord: number; weight: number }[] = [];
+      for (const chord of byChord.keys()) {
+        const weight = this.chordTransition(from.chordIndex, chord);
+        if (weight <= 0) continue;
+        weights.push({ chord, weight });
+        chordSum += weight;
       }
-      return slots;
-    }
-    const slots: Slot[] = [];
-    for (let index = 0; index < this.templates.length; index += 1) {
-      if (!inBand(index)) continue;
-      slots.push({ id: index, chordIndex: index, cens: this.templates[index] ?? [], vocal: 0 });
-    }
-    return slots;
-  }
-
-  private localCost(slot: Slot, observation: ScoreObservation, lyric: LyricAlignment | null): number {
-    const harmonic = harmonicDistance(observation.cens, slot.cens);
-    const vocal = this.vocalCost(slot, observation, lyric);
-    const tempo = this.tempoCost(slot, lyric);
-    let cost = CENS_WEIGHT * harmonic + VOCAL_WEIGHT * vocal + TEMPO_WEIGHT * tempo;
-    const confirmed = Boolean(lyric && lyric.words >= 3 && lyric.chordIndex === slot.chordIndex);
-    const chordStep = slot.chordIndex - this.position;
-    if (!confirmed && chordStep < 0) cost += 0.8;
-    if (!confirmed && chordStep > 2) cost += 0.35 * (chordStep - 2);
-    if (observation.wall != null && slot.chordIndex >= observation.wall) cost += 0.7;
-    return cost;
-  }
-
-  private vocalCost(slot: Slot, observation: ScoreObservation, lyric: LyricAlignment | null): number {
-    let phonetic = 0.45;
-    if (lyric) {
-      const gap = Math.abs(slot.chordIndex - lyric.chordIndex);
-      if (gap === 0) phonetic = lyric.words >= 3 ? 0.02 : 0.1;
-      else if (gap === 1) phonetic = 0.38;
-      else phonetic = 0.95;
-    } else if (observation.voiced && slot.chordIndex === this.position + 1) {
-      phonetic = 0.4;
-    }
-    if (!this.trace) return phonetic;
-    const gap = Math.min(1, Math.abs(observation.vocalEnergy - slot.vocal) / 0.08);
-    return phonetic * 0.65 + gap * 0.35;
-  }
-
-  private tempoCost(slot: Slot, lyric: LyricAlignment | null): number {
-    const confirmed = Boolean(lyric && lyric.words >= 3 && lyric.chordIndex === slot.chordIndex);
-    if (confirmed) return 0.05;
-    const chordStep = slot.chordIndex - this.position;
-    const frameStep = slot.id - this.refPos;
-    const expected = this.holds.get(this.position) ?? (this.bpm > 0 ? 60000 / this.bpm : 700);
-    if (chordStep < 0 || frameStep < -3) return 0.95;
-    if (chordStep === 0) {
-      if (this.holdMs > expected * 1.35) return 0.4;
-      return frameStep > 25 ? 0.28 : 0.08;
-    }
-    if (chordStep === 1) return this.holdMs < expected * 0.4 ? 0.78 : 0.16;
-    if (chordStep === 2) return 0.55;
-    return Math.min(1, 0.7 + (chordStep - 2) * 0.08);
-  }
-
-  private distanceAt(chordIndex: number, cens: number[]): number {
-    if (this.trace) {
-      let best = 1;
-      let found = false;
-      for (const frame of this.trace.frames) {
-        if (frame.chordIndex !== chordIndex) continue;
-        found = true;
-        best = Math.min(best, harmonicDistance(cens, frame.cens));
+      if (chordSum <= 0) continue;
+      for (const { chord, weight } of weights) {
+        const group = byChord.get(chord) ?? [];
+        let biasSum = 0;
+        const biases = group.map((to) => {
+          const bias = frameBias(from, to, Boolean(this.trace));
+          biasSum += bias;
+          return bias;
+        });
+        if (biasSum <= 0) continue;
+        const chordMass = prev * (weight / chordSum);
+        for (let index = 0; index < group.length; index += 1) {
+          const to = group[index];
+          if (!to) continue;
+          const share = (biases[index] ?? 0) / biasSum;
+          const emit = this.forwardEmit(to, observation);
+          incoming.set(to.id, (incoming.get(to.id) ?? 0) + chordMass * share * emit);
+        }
       }
-      if (found) return best;
     }
-    const template = this.templates[chordIndex];
-    if (!template) return 1;
-    return harmonicDistance(cens, template);
+    let total = 0;
+    for (const value of incoming.values()) total += value;
+    if (total <= 0) {
+      this.belief = new Map([[this.anchorId(this.position), 1]]);
+      return;
+    }
+    this.belief = new Map();
+    for (const [id, value] of incoming) {
+      if (value > 0) this.belief.set(id, value / total);
+    }
   }
 
-  private bestCostFor(chordIndex: number): number {
-    let best = Number.POSITIVE_INFINITY;
-    const frames = this.trace?.frames;
-    if (frames) {
-      for (let id = 0; id < frames.length; id += 1) {
-        if (frames[id]?.chordIndex !== chordIndex) continue;
-        best = Math.min(best, this.acc.get(id) ?? Number.POSITIVE_INFINITY);
-      }
-      return best;
+  private forwardEmit(state: FollowerState, observation: ScoreObservation): number {
+    if (this.noNews) return 0.5;
+    const chart = this.emits[state.chordIndex]?.value ?? 0;
+    const frame = this.trace?.frames[state.id];
+    if (!this.trace || !frame) return chart;
+    const sim = cosine(observation.cens, frame.cens);
+    const vocal = 1 - Math.min(1, Math.abs(observation.vocalEnergy - frame.vocal) / 0.08);
+    return clamp01(chart * 0.7 + sim * 0.2 + vocal * 0.1);
+  }
+
+  private chordTransition(fromChord: number, toChord: number): number {
+    const step = toChord - fromChord;
+    if (step < -1 || step > 2) return 0;
+    if (this.wall != null && toChord >= this.wall && toChord !== this.position) return 0.02;
+    if (fromChord !== this.position) {
+      const dest = this.emits[fromChord];
+      const current = this.emits[this.position];
+      const vetoed = Boolean(current && dest && bassVeto(current, dest));
+      const confirming = fromChord === this.leadChord && this.leadMs > 0 && !vetoed;
+      if (step === 0) return confirming ? 5 : 0.35;
+      if (toChord === this.position) return confirming ? 1.6 : 5;
+      return 0.05;
     }
-    return this.acc.get(chordIndex) ?? Number.POSITIVE_INFINITY;
+    return this.committedMove(step, toChord);
+  }
+
+  private committedMove(step: number, toChord: number): number {
+    const current = this.emits[this.position];
+    const dest = this.emits[toChord];
+    const expected = this.expectedHold(this.position);
+    const early = this.holdMs < expected * 0.5;
+    const due = this.holdMs >= expected;
+    const veto = Boolean(current && dest && bassVeto(current, dest));
+    const destValue = dest?.value ?? 0;
+    const currentValue = current?.value ?? 0;
+    const clearlyNext = !this.noNews && !veto && destValue > currentValue + CLEAR_MARGIN;
+    const clearlyStay = this.noNews || veto || destValue + CLEAR_MARGIN < currentValue;
+
+    if (step === 0) {
+      if (early || clearlyStay) return 8;
+      if (clearlyNext) return 1.2;
+      if (due) return 2;
+      return 5;
+    }
+    if (step === 1) {
+      if (this.noNews || early) return 0.35;
+      if (clearlyStay) return 0.4;
+      if (clearlyNext) return 6;
+      if (due) return 5;
+      return 0.8;
+    }
+    if (step === 2) {
+      if (!this.allowSkip(toChord)) return 0.05;
+      if (clearlyStay || this.noNews) return 0.15;
+      return clearlyNext || due ? 3.5 : 0.4;
+    }
+    const trebleAgrees = Boolean(current && dest && dest.harm > current.harm + 0.08);
+    const bassAgrees = Boolean(
+      dest && dest.bass != null && dest.bass >= 0.6 && (current?.bass == null || current.bass <= 0.45),
+    );
+    if (!this.noNews && trebleAgrees && bassAgrees) return 5;
+    return 0.15;
+  }
+
+  private allowSkip(toChord: number): boolean {
+    if (this.lyricCue && this.lyricCue.chordIndex === toChord && this.lyricCue.words >= 1) return true;
+    if (this.unmatchedMs >= this.expectedHold(this.position) * 2) return true;
+    const dest = this.emits[toChord];
+    const current = this.emits[this.position];
+    return Boolean(dest?.bass != null && dest.bass >= 0.65 && (current?.bass == null || current.bass <= 0.35));
+  }
+
+  private emitChord(index: number, observation: ScoreObservation, profile: ChordProfile): Emit {
+    if (profile.root == null && profile.pitch.every((value) => value === 0)) return { harm: 0, bass: null, value: 0 };
+    const sustain = forgivingScore(observation.cens, profile.harmonic, profile);
+    const attackEnergy = energyOf(observation.attack);
+    const attack = attackEnergy > 1e-5 ? forgivingScore(observation.attack, profile.pitch, profile) : sustain;
+    const attackWeight = this.onsetAge <= ATTACK_BLEND_MS ? 0.7 : 0.35;
+    let harm = attackWeight * attack + (1 - attackWeight) * sustain;
+    const bass = bassMatch(observation.bass, profile.bassPc);
+    let value = bass == null ? harm : harm * (0.55 + 0.45 * bass);
+    // The low note is still this chord even when the upper notes are messy or early.
+    if (bass != null && bass >= 0.65) value = Math.max(value, 0.42);
+    if (this.lyricCue && this.lyricCue.words < 3 && this.lyricCue.chordIndex === index) {
+      harm = Math.min(1, harm + 0.05);
+      value = Math.min(1, value + 0.08);
+    }
+    return { harm: clamp01(harm), bass, value: clamp01(value) };
+  }
+
+  private expectedHold(chordIndex: number): number {
+    const traced = this.holds.get(chordIndex);
+    if (traced && traced > 0) return Math.max(280, traced);
+    if (this.beatMs > 0) return this.beatMs;
+    return DEFAULT_HOLD_MS;
+  }
+
+  private trackTempo(flux: number, dt: number): void {
+    if (flux >= ONSET_FLUX) {
+      if (this.heardOnset) {
+        const gap = this.onsetAge + dt;
+        // Short gaps are eighths and sixteenths. tactusMs folds them up into the quarter.
+        if (gap >= 90 && gap < 2000) {
+          this.onsetGaps.push(gap);
+          if (this.onsetGaps.length > 8) this.onsetGaps.shift();
+          this.beatMs = tactusMs(median(this.onsetGaps));
+          if (this.beatMs > 0) this.bpm = Math.max(48, Math.min(180, Math.round(60000 / this.beatMs)));
+        }
+      }
+      this.heardOnset = true;
+      this.onsetAge = 0;
+      return;
+    }
+    this.onsetAge += dt;
+  }
+
+  private chordMass(states: FollowerState[]): Map<number, number> {
+    const mass = new Map<number, number>();
+    for (const state of states) mass.set(state.chordIndex, (mass.get(state.chordIndex) ?? 0) + (this.belief.get(state.id) ?? 0));
+    return mass;
+  }
+
+  private bestFrame(chordIndex: number, states: FollowerState[]): number | null {
+    let bestId: number | null = null;
+    let best = -1;
+    for (const state of states) {
+      if (state.chordIndex !== chordIndex) continue;
+      const probability = this.belief.get(state.id) ?? 0;
+      if (probability > best) {
+        best = probability;
+        bestId = state.id;
+      }
+    }
+    return bestId;
+  }
+
+  private anchorId(chordIndex: number): number {
+    return this.trace ? this.anchorFrame(chordIndex) : chordIndex;
   }
 
   private anchorFrame(chordIndex: number): number {
@@ -288,22 +452,6 @@ export class ScoreFollower {
       if (frames[id]?.chordIndex === chordIndex) return id;
     }
     return 0;
-  }
-
-  private trackTempo(flux: number, dt: number): void {
-    if (flux >= 0.32) {
-      if (this.onsetAge >= 280 && this.onsetAge < 2000) {
-        this.onsetGaps.push(this.onsetAge);
-        if (this.onsetGaps.length > 6) this.onsetGaps.shift();
-        if (this.onsetGaps.length >= 2) {
-          const beat = median(this.onsetGaps);
-          if (beat > 0) this.bpm = Math.max(48, Math.min(180, Math.round(60000 / beat)));
-        }
-      }
-      this.onsetAge = 0;
-      return;
-    }
-    this.onsetAge += dt;
   }
 
   private decide(confidence: number, nextConfidence: number, hearingNext: boolean, advancedBy: number): ScoreDecision {
@@ -318,10 +466,72 @@ export class ScoreFollower {
   }
 }
 
-function freshLyric(lyric: LyricAlignment | null, now: number): LyricAlignment | null {
-  if (!lyric) return null;
-  if (now - lyric.at > LYRIC_DECAY_MS) return null;
-  return lyric;
+function frameBias(from: FollowerState, to: FollowerState, trace: boolean): number {
+  if (!trace) return 1;
+  if (to.chordIndex >= from.chordIndex && to.id < from.id - 2) return 0;
+  if (to.id >= from.id && to.id <= from.id + 5) return 1.5;
+  return 0.55;
+}
+
+function bassVeto(current: Emit, dest: Emit): boolean {
+  return current.bass != null && dest.bass != null && current.bass >= 0.65 && dest.bass <= 0.35;
+}
+
+/** Reward chord tones, go easy on a stray melody note, and ignore the quiet bins. */
+function forgivingScore(chroma: number[], template: number[], profile: ChordProfile): number {
+  const energy = energyOf(chroma);
+  if (energy < 1e-5) return 0;
+  let maxTemplate = 0;
+  for (const value of template) maxTemplate = Math.max(maxTemplate, value);
+  if (maxTemplate <= 0) return 0;
+  const mask = maxTemplate * 0.18;
+  let reward = 0;
+  let penalty = 0;
+  for (let pc = 0; pc < 12; pc += 1) {
+    const amount = Math.max(0, chroma[pc] ?? 0);
+    if (amount < energy * 0.06) continue;
+    if ((template[pc] ?? 0) >= mask) {
+      let weight = 0.9;
+      if (pc === profile.root) weight = 1.45;
+      else if (pc === profile.fifth) weight = 1.25;
+      reward += weight * amount;
+    } else {
+      penalty += 0.4 * amount;
+    }
+  }
+  return clamp01((reward - penalty) / (energy * 1.35));
+}
+
+function bassMatch(bass: number[], bassPc: number | null): number | null {
+  if (bassPc == null) return null;
+  let peak = 0;
+  let sum = 0;
+  for (const value of bass) {
+    const mag = Math.max(0, value);
+    sum += mag;
+    peak = Math.max(peak, mag);
+  }
+  if (sum < 1e-4 || peak < 1e-4) return null;
+  return Math.max(0, bass[bassPc] ?? 0) / peak;
+}
+
+function energyOf(values: number[]): number {
+  let sum = 0;
+  for (const value of values) sum += Math.max(0, value);
+  return sum;
+}
+
+/** Quarter-note period in 60–160 BPM. Eighths and sixteenths fold up into that beat. */
+function tactusMs(gap: number): number {
+  if (!(gap > 0)) return 0;
+  for (const multiple of [1, 2, 4]) {
+    const period = gap * multiple;
+    if (period >= 375 && period <= 1000) return period;
+  }
+  let period = gap;
+  while (period < 375) period *= 2;
+  while (period > 1000) period /= 2;
+  return period;
 }
 
 function holdsFrom(trace: ReferenceTrace): Map<number, number> {
@@ -345,8 +555,10 @@ function holdsFrom(trace: ReferenceTrace): Map<number, number> {
   return holds;
 }
 
-function harmonicDistance(live: number[], expected: number[]): number {
-  return 1 - Math.max(0, Math.min(1, cosine(live, expected)));
+function freshLyric(lyric: LyricAlignment | null, now: number): LyricAlignment | null {
+  if (!lyric) return null;
+  if (now - lyric.at > LYRIC_DECAY_MS) return null;
+  return lyric;
 }
 
 function cosine(left: number[], right: number[]): number {

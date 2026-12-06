@@ -1,4 +1,4 @@
-import { chordToPitchClasses } from '../lib/musicTheory';
+import { chordProfile, type ChordProfile } from '../lib/musicTheory';
 import { AudioEngine, type MicBlock, type PcmFrame } from './AudioEngine';
 import { ChromaExtractor } from './ChromaExtractor';
 import type { ReferenceTrace } from './referenceTrace';
@@ -425,6 +425,7 @@ export class ChordFollower {
   onStatus: ((status: FollowerStatus) => void) | null = null;
 
   private chordKey = '';
+  private profiles: ChordProfile[] = [];
   private templates: number[][] = [];
   private vocalGate = false;
   private vocalUntil = 0;
@@ -468,8 +469,9 @@ export class ChordFollower {
     const key = chords.join('\u0000');
     if (key === this.chordKey) return;
     this.chordKey = key;
-    this.templates = chords.map((chord) => chordToPitchClasses(chord));
-    this.score.setTemplates(this.templates);
+    this.profiles = chords.map((chord) => chordProfile(chord));
+    this.templates = this.profiles.map((profile) => profile.pitch);
+    this.score.setChart(this.profiles);
     this.matcher = freshMatcher(clampIndex(this.matcher.index, this.templates.length));
     this.score.setIndex(this.matcher.index);
   }
@@ -611,6 +613,8 @@ export class ChordFollower {
       : null;
     const decision = this.score.step({
       cens: trebleChroma,
+      attack: reading.attack,
+      bass: reading.bass,
       flux: reading.flux,
       vocalEnergy: vocal,
       voiced: clock < this.vocalUntil,

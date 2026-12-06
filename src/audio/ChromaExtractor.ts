@@ -9,6 +9,12 @@ export const CQT_BIN_COUNT = Math.floor(CQT_BINS_PER_OCTAVE * Math.log2(CQT_F_MA
 export const HPSS_FRAMES = 5;
 /** CENS smoothing window. */
 export const CENS_WINDOW_MS = 250;
+/** Short chroma around a strum. Long enough to catch the attack, short enough not to smear the change. */
+export const ATTACK_WINDOW_MS = 80;
+/** Hop-energy rise that starts a new attack window. */
+export const ATTACK_ONSET_FLUX = 0.32;
+/** Gómez / denote log compression, so one loud string does not hide the third. */
+const LOG_COMPRESSION = 100;
 const BASS_F_MAX = 220;
 const PEAK_FLOOR = 0.08;
 const FREQ_MEDIAN_RADIUS = 8;
@@ -21,6 +27,8 @@ for (let bin = 0; bin < CQT_BIN_COUNT; bin += 1) {
 export interface ChromaReading {
   /** 12-bin CENS vector, L2-normalized and smoothed over {@link CENS_WINDOW_MS}. */
   cens: number[];
+  /** Log-compressed HPCP averaged over {@link ATTACK_WINDOW_MS}, reset on a strum. */
+  attack: number[];
   /** Bass-register HPCP run through the same CENS window. */
   bass: number[];
   /** Tuning drift from A440, in cents. */
@@ -59,6 +67,7 @@ export class ChromaExtractor {
   private readonly weightBin: Uint32Array;
   private readonly weightValue: Float32Array;
   private readonly fullCens: CensSmoother;
+  private readonly attackAvg: AttackAverage;
   private readonly bassCens: CensSmoother;
   private ringPos = 0;
   private seen = 0;
@@ -90,7 +99,9 @@ export class ChromaExtractor {
     this.weightValue = weights.value;
     const hopMs = (hopSize / sampleRate) * 1000;
     const width = hopMs > 0 ? Math.max(1, Math.round(CENS_WINDOW_MS / hopMs)) : 1;
+    const attackWidth = hopMs > 0 ? Math.max(1, Math.round(ATTACK_WINDOW_MS / hopMs)) : 1;
     this.fullCens = new CensSmoother(width);
+    this.attackAvg = new AttackAverage(attackWidth);
     this.bassCens = new CensSmoother(width);
   }
 
@@ -113,8 +124,11 @@ export class ChromaExtractor {
     this.applyMask();
     const peaks = this.collectPeaks(this.harmonic);
     this.updateTuning(peaks);
+    const hpcp = foldHpcp(peaks, this.a4, false);
+    if (flux >= ATTACK_ONSET_FLUX) this.attackAvg.reset();
     return {
-      cens: this.fullCens.push(foldHpcp(peaks, this.a4, false)),
+      cens: this.fullCens.push(hpcp),
+      attack: this.attackAvg.push(hpcp),
       bass: this.bassCens.push(foldHpcp(peaks, this.a4, true)),
       cents: Math.round(this.tuning * 100),
       a4: this.a4,
@@ -132,6 +146,7 @@ export class ChromaExtractor {
     this.lastHop = 0;
     this.previous.fill(0);
     this.fullCens.reset();
+    this.attackAvg.reset();
     this.bassCens.reset();
   }
 
@@ -362,6 +377,30 @@ class Fft {
   }
 }
 
+/** Average the latest strum without CENS quantization, so root and fifth ratios survive. */
+class AttackAverage {
+  private readonly frames: number[][] = [];
+  private readonly width: number;
+
+  constructor(width: number) {
+    this.width = width;
+  }
+
+  push(hpcp: number[]): number[] {
+    this.frames.push(hpcp);
+    if (this.frames.length > this.width) this.frames.shift();
+    const mixed = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    for (const frame of this.frames) {
+      for (let pc = 0; pc < 12; pc += 1) mixed[pc] += frame[pc] ?? 0;
+    }
+    return l2normalize(mixed);
+  }
+
+  reset(): void {
+    this.frames.length = 0;
+  }
+}
+
 /** Quantize like Müller CENS, then average about 250 ms so one strum cannot flip the chord. */
 class CensSmoother {
   private readonly frames: number[][] = [];
@@ -388,12 +427,19 @@ class CensSmoother {
 
 function foldHpcp(peaks: Peak[], a4: number, bassOnly: boolean): number[] {
   const hpcp = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  let maxMag = 0;
+  for (const peak of peaks) {
+    if (bassOnly && peak.freq > BASS_F_MAX) continue;
+    if (peak.mag > maxMag) maxMag = peak.mag;
+  }
+  if (maxMag <= 0) return hpcp;
   for (const peak of peaks) {
     if (bassOnly && peak.freq > BASS_F_MAX) continue;
     const midi = 12 * Math.log2(peak.freq / a4) + 69;
     if (!Number.isFinite(midi)) continue;
     const pc = mod12(Math.round(midi));
-    hpcp[pc] += peak.mag * peak.series * registerWeight(peak.freq);
+    const compressed = Math.log(1 + LOG_COMPRESSION * (peak.mag / maxMag));
+    hpcp[pc] += compressed * peak.series * registerWeight(peak.freq);
   }
   return hpcp;
 }

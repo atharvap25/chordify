@@ -176,6 +176,68 @@ export function shiftChordPro(
   return { body, key };
 }
 
+const HARMONIC_DECAY = 0.6;
+const HARMONIC_COUNT = 6;
+
+export interface ChordProfile {
+  /** Peak-normalized pitch classes. The attack chroma is scored against this. */
+  pitch: number[];
+  /** Chord tones plus harmonics 2–6, L2-normalized. The sustain chroma is scored against this. */
+  harmonic: number[];
+  bassPc: number | null;
+  root: number | null;
+  /** Pitch class of the fifth, including diminished and augmented fifths. */
+  fifth: number | null;
+}
+
+export function chordProfile(symbol: string): ChordProfile {
+  const pitch = chordToPitchClasses(symbol);
+  const empty = emptyProfile(pitch);
+  if (!isChordSymbol(symbol)) return empty;
+  const parsed = parseChordSymbol(symbol);
+  if (!parsed) return empty;
+  const root = PITCH_CLASS[parsed.root];
+  if (root == null) return empty;
+  const intervals = intervalsFor(parsed.suffix);
+  const tones = new Set<number>();
+  for (const interval of intervals) tones.add(mod12(root + interval));
+  const bassPc = parsed.bass ? (PITCH_CLASS[parsed.bass] ?? root) : root;
+  if (bassPc != null) tones.add(bassPc);
+  const harmonic = emptyChroma();
+  for (const pc of tones) {
+    for (let partial = 1; partial <= HARMONIC_COUNT; partial += 1) {
+      const folded = mod12(pc + Math.round(12 * Math.log2(partial)));
+      harmonic[folded] += HARMONIC_DECAY ** (partial - 1);
+    }
+  }
+  return {
+    pitch,
+    harmonic: unitEnergy(harmonic),
+    bassPc,
+    root,
+    fifth: fifthPitch(root, intervals),
+  };
+}
+
+function emptyProfile(pitch: number[]): ChordProfile {
+  return { pitch, harmonic: emptyChroma(), bassPc: null, root: null, fifth: null };
+}
+
+function fifthPitch(root: number, intervals: number[]): number | null {
+  if (intervals.includes(7)) return mod12(root + 7);
+  if (intervals.includes(6)) return mod12(root + 6);
+  if (intervals.includes(8)) return mod12(root + 8);
+  return null;
+}
+
+function unitEnergy(values: number[]): number[] {
+  let sum = 0;
+  for (const value of values) sum += value * value;
+  const norm = Math.sqrt(sum);
+  if (norm === 0) return values;
+  return values.map((value) => value / norm);
+}
+
 export function chordToPitchClasses(chordSymbol: string): number[] {
   const chroma = emptyChroma();
   if (!isChordSymbol(chordSymbol)) return chroma;
