@@ -62,10 +62,16 @@ export function SetlistBoard({ query }: { query: string }) {
         </Button>
       </form>
       {visible.length === 0 ? (
-        <div className="rounded-2xl border border-line bg-surface px-4 py-8 text-sm leading-6 text-muted">
-          {setlists.length === 0
-            ? 'Group songs into a set. The order here is the order on stage.'
-            : 'No setlists match that search.'}
+        <div className="rounded-2xl border border-dashed border-line bg-surface px-6 py-10 text-center text-sm leading-6 text-muted">
+          {setlists.length === 0 ? (
+            <>
+              <ListMusic className="mx-auto mb-3 size-8 text-mark" aria-hidden="true" />
+              <p className="font-display text-lg font-semibold text-lyric">No setlists yet</p>
+              <p className="mx-auto mt-1 max-w-sm">Group songs into a set. The order here is the order on stage.</p>
+            </>
+          ) : (
+            'No setlists match that search.'
+          )}
         </div>
       ) : (
         visible.map((setlist) => (
@@ -166,7 +172,7 @@ function SetlistCard({
     .sort((left, right) => left.title.localeCompare(right.title, undefined, { sensitivity: 'base' }));
 
   return (
-    <article className="rounded-2xl border border-line bg-surface p-4">
+    <article className="rounded-2xl border border-line bg-surface p-4 transition-colors duration-200">
       <div className="flex items-start gap-3">
         <ListMusic className="mt-3 size-4 shrink-0 text-mark" />
         <input
@@ -193,7 +199,7 @@ function SetlistCard({
         {setlist.songIds.map((songId, index) => {
           const song = songsById.get(songId);
           return (
-            <li key={`${songId}-${index}`} className="flex items-center gap-2 rounded-xl border border-line bg-stage px-2 py-2">
+            <li key={`${songId}-${index}`} className="flex items-center gap-2 rounded-xl border border-line bg-stage px-2 py-2 transition-colors duration-200">
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-semibold">{song?.title ?? 'Missing chart'}</p>
                 <p className="truncate text-xs text-muted">{song ? song.artist || 'Unknown artist' : 'Removed from the library'}</p>

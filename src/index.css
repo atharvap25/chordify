@@ -1,34 +1,72 @@
 @import "tailwindcss";
 
-@theme {
+:root,
+[data-theme='dark'] {
+  --bg-primary: #101114;
+  --bg-surface: #181a1f;
+  --bg-elevated: #22252c;
+  --text-lyric: #f3f4f6;
+  --text-muted: #a8a29e;
+  --text-faint: #9a9288;
+  --accent-active: #f59e0b;
+  --accent-live: #2dd4bf;
+  --border-subtle: #2a2d34;
+  --text-on-accent: #1c1408;
+  --text-danger: #fca5a5;
+  --scrim: rgba(16, 17, 20, 0.72);
+  color-scheme: dark;
+}
+
+[data-theme='light'] {
+  --bg-primary: #faf8f5;
+  --bg-surface: #fffcf8;
+  --bg-elevated: #f3efe8;
+  --text-lyric: #18181b;
+  --text-muted: #57534e;
+  --text-faint: #6f6862;
+  --accent-active: #9a3412;
+  --accent-live: #0f766e;
+  --border-subtle: #e7e0d6;
+  --text-on-accent: #fff7ed;
+  --text-danger: #b91c1c;
+  --scrim: rgba(24, 24, 27, 0.46);
+  color-scheme: light;
+}
+
+@theme inline {
   --font-sans: "DM Sans", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-display: "Plus Jakarta Sans", "DM Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "DM Mono", ui-monospace, monospace;
-  --color-stage: #0a0a0b;
-  --color-surface: #141417;
-  --color-surface-2: #1c1c21;
-  --color-line: #27272a;
-  --color-lyric: #f4f4f5;
-  --color-muted: #a1a1aa;
-  --color-faint: #71717a;
-  --color-mark: #f59e0b;
-  --color-live: #10b981;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --color-stage: var(--bg-primary);
+  --color-surface: var(--bg-surface);
+  --color-surface-2: var(--bg-elevated);
+  --color-line: var(--border-subtle);
+  --color-lyric: var(--text-lyric);
+  --color-muted: var(--text-muted);
+  --color-faint: var(--text-faint);
+  --color-mark: var(--accent-active);
+  --color-live: var(--accent-live);
+  --color-ink: var(--text-on-accent);
+  --color-danger: var(--text-danger);
+  --color-scrim: var(--scrim);
 }
 
 @layer base {
   html {
-    background: #0a0a0b;
-    color-scheme: dark;
+    background: var(--bg-primary);
   }
 
   body {
     margin: 0;
     min-height: 100dvh;
-    background: #0a0a0b;
-    color: #f4f4f5;
+    background: var(--bg-primary);
+    color: var(--text-lyric);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    transition:
+      background-color 200ms,
+      color 200ms;
   }
 
   #root {
@@ -44,12 +82,27 @@
   }
 
   :focus-visible {
-    outline: 2px solid #f59e0b;
+    outline: 2px solid var(--accent-active);
     outline-offset: 2px;
   }
 
   ::selection {
-    background: #f59e0b;
-    color: #0a0a0b;
+    background: var(--accent-active);
+    color: var(--text-on-accent);
   }
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.toast-in {
+  animation: toast-in 200ms ease-out;
 }

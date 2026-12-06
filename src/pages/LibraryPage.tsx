@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { Download, Guitar, Plus, Search, Upload } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { SetlistBoard } from '../components/SetlistBoard';
+import { ThemeToggle } from '../components/ThemeToggle';
 import { Button, buttonClass, cn, fieldClass } from '../components/ui';
 import { useLibrary } from '../context/LibraryContext';
 import { compareTitles, formatKey } from '../lib/format';
@@ -32,7 +33,10 @@ export function LibraryPage() {
             <p className="mt-1 text-sm text-muted">Offline stage charts</p>
           </div>
         </div>
-        <BackupActions />
+        <div className="flex items-center gap-2">
+          <ThemeToggle />
+          <BackupActions />
+        </div>
       </header>
 
       <div className="relative mt-6">
@@ -68,29 +72,48 @@ export function LibraryPage() {
             {visibleSongs.length} {visibleSongs.length === 1 ? 'song' : 'songs'}
           </p>
           {visibleSongs.length === 0 ? (
-            <div className="rounded-2xl border border-line bg-surface px-4 py-8 text-sm leading-6 text-muted">
-              {songs.length === 0
-                ? 'No songs on this device yet. Add a chart and it stays here, offline.'
-                : 'No songs match that search.'}
-            </div>
+            songs.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-line bg-surface px-6 py-10 text-center">
+                <Guitar className="mx-auto size-8 text-mark" aria-hidden="true" />
+                <p className="mt-3 font-display text-lg font-semibold text-lyric">No songs on this device yet</p>
+                <p className="mx-auto mt-1 max-w-sm text-sm leading-6 text-muted">
+                  Add a chart and it stays here, offline, ready for the next set.
+                </p>
+                <Link to="/edit" className={cn(buttonClass('primary'), 'mt-5')}>
+                  <Plus className="size-4" />
+                  New song
+                </Link>
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-line bg-surface px-4 py-8 text-sm leading-6 text-muted">
+                No songs match that search.
+              </div>
+            )
           ) : (
             visibleSongs.map((song) => (
-              <article key={song.id} className="flex items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2.5 sm:gap-3 sm:px-4">
-                <div className="min-w-0 flex-1">
-                  <h2 className="truncate font-display text-base font-semibold sm:text-lg">
-                    <Link to={`/play/${song.id}`} className="hover:text-mark">
-                      {song.title}
-                    </Link>
-                  </h2>
-                  <p className="truncate text-sm text-muted">{song.artist || 'Unknown artist'}</p>
+              <article key={song.id} className="rounded-2xl border border-line bg-surface p-3 transition-colors duration-200 sm:flex sm:items-center sm:gap-3 sm:px-4">
+                <div className="flex min-w-0 flex-1 items-start justify-between gap-3 sm:block">
+                  <div className="min-w-0">
+                    <h2 className="truncate font-display text-base font-semibold sm:text-lg">
+                      <Link to={`/play/${song.id}`} className="transition-colors duration-200 hover:text-mark">
+                        {song.title}
+                      </Link>
+                    </h2>
+                    <p className="truncate text-sm text-muted">{song.artist || 'Unknown artist'}</p>
+                  </div>
+                  <span className="shrink-0 rounded-lg bg-mark/10 px-2 py-1 font-mono text-xs text-mark sm:hidden">
+                    {formatKey(song)}
+                  </span>
                 </div>
-                <span className="shrink-0 font-mono text-xs text-mark sm:text-sm">{formatKey(song)}</span>
-                <Link to={`/edit/${song.id}`} className={buttonClass('ghost', 'sm')}>
-                  Edit
-                </Link>
-                <Link to={`/play/${song.id}`} className={cn(buttonClass('primary', 'sm'), 'px-3')}>
-                  Play
-                </Link>
+                <span className="hidden shrink-0 font-mono text-sm text-mark sm:inline">{formatKey(song)}</span>
+                <div className="mt-3 flex gap-2 sm:mt-0">
+                  <Link to={`/edit/${song.id}`} className={buttonClass('ghost', 'sm')}>
+                    Edit
+                  </Link>
+                  <Link to={`/play/${song.id}`} className={cn(buttonClass('primary', 'sm'), 'flex-1 sm:flex-none')}>
+                    Play
+                  </Link>
+                </div>
               </article>
             ))
           )}
@@ -120,7 +143,7 @@ function TabButton({
       aria-selected={active}
       onClick={onClick}
       className={cn(
-        'h-10 rounded-lg text-sm font-semibold',
+        'h-11 rounded-lg text-sm font-semibold transition-colors duration-200',
         active ? 'bg-stage text-lyric' : 'text-muted',
       )}
     >
@@ -147,13 +170,13 @@ function BackupActions() {
 
   return (
     <div className="flex flex-wrap gap-2">
-      <Button onClick={() => inputRef.current?.click()}>
+      <Button onClick={() => inputRef.current?.click()} aria-label="Import backup JSON">
         <Upload className="size-4" />
-        Import Backup (JSON)
+        Import
       </Button>
-      <Button onClick={exportBackup}>
+      <Button onClick={exportBackup} aria-label="Export backup JSON">
         <Download className="size-4" />
-        Export Backup (JSON)
+        Export
       </Button>
       <input
         ref={inputRef}

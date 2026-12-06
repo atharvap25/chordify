@@ -4,7 +4,8 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { MissingState } from '../components/MissingState';
 import { StageLyrics } from '../components/StageLyrics';
 import { StagePerformanceBar } from '../components/StagePerformanceBar';
-import { Button, buttonClass } from '../components/ui';
+import { ThemeToggle } from '../components/ThemeToggle';
+import { Button, buttonClass, cn } from '../components/ui';
 import { useLibrary } from '../context/LibraryContext';
 import { lyricWords } from '../audio/LyricFollower';
 import { parseChordPro } from '../lib/chordpro';
@@ -39,6 +40,7 @@ export function PlayPage() {
   }
   const [sensitivity, setSensitivity] = useState(() => readStored('chordify.micSensitivity', 55, 0, 100));
   const [scrollOffset, setScrollOffset] = useState(() => readStored('chordify.scrollOffset', 35, 15, 60));
+  const [autoScroll, setAutoScroll] = useState(readAutoScroll);
   const previousSong = useRef<string | null | undefined>(undefined);
   const showingThisSong = trackedSong === songId;
   const activeSemitones = showingThisSong ? semitones : 0;
@@ -82,14 +84,18 @@ export function PlayPage() {
   }, [scrollOffset]);
 
   useEffect(() => {
+    writeAutoScroll(autoScroll);
+  }, [autoScroll]);
+
+  useEffect(() => {
     const songChanged = previousSong.current !== songId;
     previousSong.current = songId;
-    if (songChanged) return;
+    if (songChanged || !autoScroll) return;
     const target = document.querySelector(`#stage-chart [data-chord-index="${cursorIndex}"]`);
     if (!(target instanceof HTMLElement)) return;
     const top = window.scrollY + target.getBoundingClientRect().top - window.innerHeight * (scrollOffset / 100);
     window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
-  }, [cursorIndex, scrollOffset, songId]);
+  }, [autoScroll, cursorIndex, scrollOffset, songId]);
 
   useEffect(() => {
     if (!songId) return;
@@ -124,10 +130,18 @@ export function PlayPage() {
           <Link to={`/edit/${song.id}`} aria-label="Edit chart" className={buttonClass('ghost', 'icon')}>
             <Pencil className="size-4" />
           </Link>
+          <ThemeToggle />
         </div>
       </header>
 
-      <main className="mx-auto max-w-3xl px-4 pt-4 pb-[68vh] lg:max-w-4xl lg:pt-6">
+      <main
+        className={cn(
+          'mx-auto max-w-3xl px-4 pt-5 lg:max-w-4xl lg:pt-8',
+          inSet
+            ? 'pb-[calc(14rem+env(safe-area-inset-bottom))]'
+            : 'pb-[calc(11rem+env(safe-area-inset-bottom))]',
+        )}
+      >
         <div>
           {rendered.body.trim() ? (
             <StageLyrics
@@ -182,6 +196,8 @@ export function PlayPage() {
             onSensitivity={setSensitivity}
             scrollOffset={scrollOffset}
             onScrollOffset={setScrollOffset}
+            autoScroll={autoScroll}
+            onAutoScroll={setAutoScroll}
             lyrics={lyrics}
             songId={song.id}
             songTitle={song.title}
@@ -190,6 +206,24 @@ export function PlayPage() {
       </footer>
     </div>
   );
+}
+
+function readAutoScroll(): boolean {
+  try {
+    const raw = localStorage.getItem('chordify.autoScroll');
+    if (raw == null) return true;
+    return raw !== 'off';
+  } catch {
+    return true;
+  }
+}
+
+function writeAutoScroll(enabled: boolean): void {
+  try {
+    localStorage.setItem('chordify.autoScroll', enabled ? 'on' : 'off');
+  } catch {
+    // Private mode can block storage. The choice still applies for this visit.
+  }
 }
 
 function readStored(key: string, fallback: number, min: number, max: number): number {

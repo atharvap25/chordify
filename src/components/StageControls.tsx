@@ -12,10 +12,10 @@ export function StageControls({
   return (
     <div className="flex items-center gap-1">
       <div className="flex items-center" role="group" aria-label="Lyric size">
-        <Button size="icon" className="size-10 rounded-r-none" aria-label="Smaller lyrics" onClick={() => onChangeFont(Math.max(18, fontSize - 2))}>
+        <Button size="icon" className="rounded-r-none" aria-label="Smaller lyrics" onClick={() => onChangeFont(Math.max(18, fontSize - 2))}>
           <span className="text-xs">A−</span>
         </Button>
-        <Button size="icon" className="size-10 rounded-l-none border-l-0" aria-label="Larger lyrics" onClick={() => onChangeFont(Math.min(52, fontSize + 2))}>
+        <Button size="icon" className="rounded-l-none border-l-0" aria-label="Larger lyrics" onClick={() => onChangeFont(Math.min(52, fontSize + 2))}>
           <span className="text-sm">A+</span>
         </Button>
       </div>
@@ -29,7 +29,7 @@ function WakeLockButton() {
   return (
     <Button
       size="icon"
-      className={cn('size-10', active && 'border-mark text-mark')}
+      className={cn(active && 'border-mark text-mark')}
       aria-pressed={active}
       aria-label={error || (active ? 'Screen stays awake' : 'Keep the screen awake')}
       title={error || undefined}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Mic, Pause, SlidersHorizontal } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ChevronsDown, Mic, Pause, SlidersHorizontal } from 'lucide-react';
 import { ChordFollower, currentMicBlock, levelsToCalibration, type FollowerFrame, type MicBlock } from '../audio/ChordFollower';
 import { LyricFollower, lyricLineStarts, speechRecognitionAvailable, type LyricWord } from '../audio/LyricFollower';
 import { REFERENCE_HOP_HZ, downloadReference, referenceFilename, type ReferenceFrame, type ReferenceTrace } from '../audio/referenceTrace';
@@ -27,6 +27,8 @@ export function StagePerformanceBar({
   onSensitivity,
   scrollOffset,
   onScrollOffset,
+  autoScroll,
+  onAutoScroll,
   lyrics,
   songId,
   songTitle,
@@ -49,6 +51,8 @@ export function StagePerformanceBar({
   onSensitivity: (value: number) => void;
   scrollOffset: number;
   onScrollOffset: (value: number) => void;
+  autoScroll: boolean;
+  onAutoScroll: (next: boolean) => void;
   lyrics: LyricWord[];
   songId: string;
   songTitle: string;
@@ -422,83 +426,52 @@ export function StagePerformanceBar({
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between gap-2">
-          <p className="min-w-0 truncate font-mono text-[11px] text-muted" aria-live="polite">
-            {calPhase === 'quiet' ? (
-              <span className="text-lyric">Stay quiet. Measuring the room…</span>
-            ) : calPhase === 'strum' ? (
-              <span className="text-lyric">Strum one chord and let it ring.</span>
-            ) : (
-              <>
-                {mode !== 'lyrics' ? (
-                  <>
-                    Heard <span ref={heardChordRef} className="text-lyric">{current}</span>
-                    <span className="text-faint"> · </span>
-                  </>
-                ) : null}
-                <span className="text-lyric">
-                  <span ref={centsRef}>0¢</span>
+      <div className="flex items-center gap-2">
+        {mode === 'lyrics' && calPhase === 'idle' ? (
+          <span ref={heardChordRef} className="sr-only">
+            {current}
+          </span>
+        ) : null}
+        <p className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted" aria-live="polite">
+          {calPhase === 'quiet' ? (
+            <span className="text-lyric">Stay quiet. Measuring the room…</span>
+          ) : calPhase === 'strum' ? (
+            <span className="text-lyric">Strum one chord and let it ring.</span>
+          ) : (
+            <>
+              {mode !== 'lyrics' ? (
+                <>
+                  Heard <span ref={heardChordRef} className="text-lyric">{current}</span>
                   <span className="text-faint"> · </span>
-                  <span ref={bpmRef}>— bpm</span>
-                  <span className="text-faint"> · </span>
-                  <span>{matchedWord}</span>
-                  <span className="text-faint"> · </span>
-                  <span ref={confRef}>0%</span>
-                  <span className="sr-only">{transcript}</span>
-                </span>
-              </>
-            )}
-          </p>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              onPointerDown={prime}
-              onClick={() => void toggleRecord()}
-              disabled={calPhase !== 'idle'}
-              aria-pressed={recording}
-              className="rounded-full border border-line px-2.5 py-1 text-[11px] font-semibold text-muted"
-            >
-              {recording ? 'Save ref' : referenceLoaded ? 'Re-record' : 'Record ref'}
-            </button>
-            <button
-              type="button"
-              onPointerDown={prime}
-              onClick={() => void calibrate()}
-              disabled={calPhase !== 'idle'}
-              className="rounded-full border border-line px-2.5 py-1 text-[11px] font-semibold text-muted"
-            >
-              {calPhase === 'idle' ? 'Calibrate' : 'Listening'}
-            </button>
-          </div>
-        </div>
-        {speechNote ? <p className="text-[11px] leading-4 text-mark">{speechNote}</p> : null}
-        <div role="radiogroup" aria-label="Follow mode" className="grid grid-cols-3 rounded-full border border-line p-0.5 text-[11px] font-semibold">
-          {FOLLOW_MODES.map((option) => (
-            <button
-              key={option.id}
-              type="button"
-              role="radio"
-              aria-checked={mode === option.id}
-              disabled={calPhase !== 'idle' || (option.id !== 'chords' && !speechOk)}
-              onClick={() => chooseMode(option.id)}
-              className={cn(
-                'h-7 rounded-full',
-                mode === option.id ? 'bg-surface-2 text-lyric' : 'text-muted',
-              )}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
+                </>
+              ) : null}
+              <span className="text-lyric">
+                <span ref={centsRef}>0¢</span>
+                <span className="text-faint"> · </span>
+                <span ref={bpmRef}>— bpm</span>
+                <span className="text-faint"> · </span>
+                <span>{matchedWord}</span>
+                <span className="text-faint"> · </span>
+                <span ref={confRef}>0%</span>
+                <span className="sr-only">{transcript}</span>
+              </span>
+            </>
+          )}
+        </p>
+        <span
+          className={cn('size-2 shrink-0 rounded-full bg-faint', running && 'animate-pulse bg-live')}
+          aria-hidden="true"
+        />
       </div>
+      {speechNote ? <p className="text-[11px] leading-4 text-mark">{speechNote}</p> : null}
+
       <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <Button
             aria-pressed={running}
             onPointerDown={prime}
             onClick={listen}
-            className={cn('h-10 min-w-0 flex-1 px-3 lg:max-w-56', running && 'border-live text-live')}
+            className={cn('h-11 min-w-0 flex-1 px-3 lg:max-w-56', running && 'border-live text-live')}
           >
             {running ? <Pause className="size-4 text-live" /> : <Mic className="size-4" />}
             <span className="truncate">{running ? 'Pause' : 'Listen'}</span>
@@ -506,7 +479,7 @@ export function StagePerformanceBar({
               {mode === 'lyrics' ? (running ? 'Words' : 'Off') : running ? 'Quiet' : 'Off'}
             </span>
           </Button>
-          <Button size="icon" className="size-10 lg:hidden" aria-label="Previous chord" disabled={atStart} onClick={() => onStep(-1)}>
+          <Button size="icon" aria-label="Previous chord" disabled={atStart} onClick={() => onStep(-1)}>
             <ChevronLeft className="size-4" />
           </Button>
           <p className="min-w-0 flex-1 truncate text-center font-mono text-sm text-mark lg:flex-none">
@@ -514,48 +487,26 @@ export function StagePerformanceBar({
             <span className="text-muted"> → </span>
             {upcoming}
           </p>
-          <Button size="icon" className="size-10 lg:hidden" aria-label="Next chord" disabled={atEnd} onClick={() => onStep(1)}>
+          <Button size="icon" aria-label="Next chord" disabled={atEnd} onClick={() => onStep(1)}>
             <ChevronRight className="size-4" />
           </Button>
-          <div className="hidden items-center gap-1 lg:flex">
-            <Button size="icon" className="size-10" aria-label="Previous chord" disabled={atStart} onClick={() => onStep(-1)}>
-              <ChevronLeft className="size-4" />
-            </Button>
-            <Button size="icon" className="size-10" aria-label="Next chord" disabled={atEnd} onClick={() => onStep(1)}>
-              <ChevronRight className="size-4" />
-            </Button>
-          </div>
         </div>
 
-        <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
-          <StepControl
-            label="Capo"
-            value={String(capo)}
-            decreaseLabel="Capo down one fret"
-            increaseLabel="Capo up one fret"
-            decreaseDisabled={capo <= 0}
-            increaseDisabled={capo >= 11}
-            onDecrease={() => onCapo(capo - 1)}
-            onIncrease={() => onCapo(capo + 1)}
-            onValueClick={capo === chartCapo ? undefined : () => onCapo(chartCapo)}
-            valueLabel={capo === chartCapo ? `Capo ${capo}` : `Capo ${capo}. Chart capo is ${chartCapo}. Tap to reset.`}
-          />
-          <StepControl
-            label="Key"
-            value={soundingKey}
-            decreaseLabel="Transpose down a semitone"
-            increaseLabel="Transpose up a semitone"
-            decreaseDisabled={semitones <= -6}
-            increaseDisabled={semitones >= 6}
-            onDecrease={() => onTranspose(-1)}
-            onIncrease={() => onTranspose(1)}
-            onValueClick={semitones === 0 ? undefined : () => onTranspose(-semitones)}
-            valueLabel={semitones === 0 ? `Key ${soundingKey}` : `Key ${soundingKey}. Tap to use the chart key.`}
-          />
+        <div className="flex min-w-0 items-center gap-2">
           <StageControls fontSize={fontSize} onChangeFont={onChangeFont} />
           <Button
             size="icon"
-            className={cn('size-10', more && 'border-mark text-mark')}
+            aria-pressed={autoScroll}
+            aria-label={autoScroll ? 'Auto-scroll on' : 'Auto-scroll off'}
+            title={autoScroll ? 'Auto-scroll on' : 'Auto-scroll off'}
+            className={cn(autoScroll && 'border-live text-live')}
+            onClick={() => onAutoScroll(!autoScroll)}
+          >
+            <ChevronsDown className="size-4" />
+          </Button>
+          <Button
+            size="icon"
+            className={cn(more && 'border-mark text-mark')}
             aria-expanded={more}
             aria-label="Sound and scroll settings"
             onClick={() => setMore((open) => !open)}
@@ -565,69 +516,142 @@ export function StagePerformanceBar({
         </div>
       </div>
 
-      <div
-        className="h-1 overflow-hidden rounded-full bg-line"
-        role="meter"
-        aria-label="Chord match confidence"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={0}
-      >
-        <span ref={meterRef} className="block h-full w-0 rounded-full bg-mark" />
-      </div>
-      <span ref={meterLabel} className="sr-only">
-        0%
-      </span>
-
       <MicBanner block={block} onRetry={listen} onPrime={prime} />
 
       {more ? (
-        <div className="grid gap-3 border-t border-line pt-2 sm:grid-cols-[1fr_1fr_auto]">
-          <label className="block text-xs text-muted">
-            <span className="flex items-center justify-between">
-              Mic sensitivity
-              <span className="font-mono text-lyric">{sensitivity}</span>
-            </span>
-            <input
-              className="mt-2 w-full accent-[#F59E0B]"
-              type="range"
-              min={0}
-              max={100}
-              value={sensitivity}
-              aria-label="Mic sensitivity"
-              onChange={(event) => onSensitivity(Number(event.target.value))}
+        <div className="max-h-[42vh] space-y-3 overflow-y-auto border-t border-line pt-2">
+          <div role="radiogroup" aria-label="Follow mode" className="grid grid-cols-3 rounded-full border border-line p-1 text-sm font-semibold">
+            {FOLLOW_MODES.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                role="radio"
+                aria-checked={mode === option.id}
+                disabled={calPhase !== 'idle' || (option.id !== 'chords' && !speechOk)}
+                onClick={() => chooseMode(option.id)}
+                className={cn(
+                  'h-11 rounded-full transition-colors duration-200',
+                  mode === option.id ? 'bg-surface-2 text-lyric' : 'text-muted',
+                )}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              onPointerDown={prime}
+              onClick={() => void toggleRecord()}
+              disabled={calPhase !== 'idle'}
+              aria-pressed={recording}
+            >
+              {recording ? 'Save ref' : referenceLoaded ? 'Re-record' : 'Record ref'}
+            </Button>
+            <Button onPointerDown={prime} onClick={() => void calibrate()} disabled={calPhase !== 'idle'}>
+              {calPhase === 'idle' ? 'Calibrate' : 'Listening'}
+            </Button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <StepControl
+              label="Capo"
+              value={String(capo)}
+              decreaseLabel="Capo down one fret"
+              increaseLabel="Capo up one fret"
+              decreaseDisabled={capo <= 0}
+              increaseDisabled={capo >= 11}
+              onDecrease={() => onCapo(capo - 1)}
+              onIncrease={() => onCapo(capo + 1)}
+              onValueClick={capo === chartCapo ? undefined : () => onCapo(chartCapo)}
+              valueLabel={capo === chartCapo ? `Capo ${capo}` : `Capo ${capo}. Chart capo is ${chartCapo}. Tap to reset.`}
             />
-          </label>
-          <label className="block text-xs text-muted">
-            <span className="flex items-center justify-between">
-              Scroll position
-              <span className="font-mono text-lyric">{scrollOffset}%</span>
-            </span>
-            <input
-              className="mt-2 w-full accent-[#F59E0B]"
-              type="range"
-              min={15}
-              max={60}
-              value={scrollOffset}
-              aria-label="Scroll position"
-              onChange={(event) => onScrollOffset(Number(event.target.value))}
+            <StepControl
+              label="Key"
+              value={soundingKey}
+              decreaseLabel="Transpose down a semitone"
+              increaseLabel="Transpose up a semitone"
+              decreaseDisabled={semitones <= -6}
+              increaseDisabled={semitones >= 6}
+              onDecrease={() => onTranspose(-1)}
+              onIncrease={() => onTranspose(1)}
+              onValueClick={semitones === 0 ? undefined : () => onTranspose(-semitones)}
+              valueLabel={semitones === 0 ? `Key ${soundingKey}` : `Key ${soundingKey}. Tap to use the chart key.`}
             />
-          </label>
-          <div className="flex h-10 items-end gap-0.5 sm:w-36" aria-hidden="true">
+          </div>
+          <div
+            className="h-1.5 overflow-hidden rounded-full bg-line"
+            role="meter"
+            aria-label="Chord match confidence"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={0}
+          >
+            <span ref={meterRef} className="block h-full w-0 rounded-full bg-mark transition-[width] duration-200" />
+          </div>
+          <span ref={meterLabel} className="sr-only">
+            0%
+          </span>
+          <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto]">
+            <label className="block text-xs text-muted">
+              <span className="flex items-center justify-between">
+                Mic sensitivity
+                <span className="font-mono text-lyric">{sensitivity}</span>
+              </span>
+              <input
+                className="mt-2 w-full accent-mark"
+                type="range"
+                min={0}
+                max={100}
+                value={sensitivity}
+                aria-label="Mic sensitivity"
+                onChange={(event) => onSensitivity(Number(event.target.value))}
+              />
+            </label>
+            <label className="block text-xs text-muted">
+              <span className="flex items-center justify-between">
+                Scroll position
+                <span className="font-mono text-lyric">{scrollOffset}%</span>
+              </span>
+              <input
+                className="mt-2 w-full accent-mark"
+                type="range"
+                min={15}
+                max={60}
+                value={scrollOffset}
+                aria-label="Scroll position"
+                onChange={(event) => onScrollOffset(Number(event.target.value))}
+              />
+            </label>
+            <div className="flex h-11 items-end gap-0.5 sm:w-36" aria-hidden="true">
+              {PITCHES.map((pitch, pitchIndex) => (
+                <span
+                  key={pitch}
+                  title={pitch}
+                  ref={(node) => {
+                    bars.current[pitchIndex] = node;
+                  }}
+                  className="w-full rounded-sm bg-live"
+                  style={{ height: '8%' }}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <span className="sr-only">
+          <span ref={meterRef} />
+          <span ref={meterLabel}>0%</span>
+          <span aria-hidden="true">
             {PITCHES.map((pitch, pitchIndex) => (
               <span
                 key={pitch}
-                title={pitch}
                 ref={(node) => {
                   bars.current[pitchIndex] = node;
                 }}
-                className="w-full rounded-sm bg-live"
-                style={{ height: '8%' }}
               />
             ))}
-          </div>
-        </div>
-      ) : null}
+          </span>
+        </span>
+      )}
     </div>
   );
 }

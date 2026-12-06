@@ -45,7 +45,7 @@ export function StageLyrics({
   }
 
   return (
-    <div ref={rootRef} id="stage-chart" className="space-y-4" style={{ fontSize }}>
+    <div ref={rootRef} id="stage-chart" className="space-y-5 leading-snug" style={{ fontSize }}>
       {chart.lines.map((line, lineIndex) => {
         if (line.kind === 'blank') return <div key={`blank-${lineIndex}`} className="h-2" />;
         if (line.kind === 'section') {
@@ -61,7 +61,10 @@ export function StageLyrics({
         return (
           <div
             key={`line-${lineIndex}`}
-            className="flex flex-wrap items-end gap-y-[0.85em]"
+            className={cn(
+              'flex flex-wrap items-end gap-y-[1em] rounded-lg px-2 py-0.5 transition-colors duration-200',
+              lineIsActive(line, cursorIndex) && 'bg-mark/12 shadow-[inset_3px_0_0_var(--accent-active)]',
+            )}
             onClick={() => {
               if (!onCursorChange) return;
               const first = line.words.find((word) => word.chordIndex != null);
@@ -126,7 +129,7 @@ function Syllable({
           <span
             data-chord-index={word.chordIndex ?? undefined}
             className={cn(
-              'absolute bottom-0 left-0 origin-bottom-left font-mono text-[0.68em] leading-none whitespace-nowrap',
+              'absolute bottom-0 left-0 origin-bottom-left font-mono text-[0.68em] leading-none whitespace-nowrap transition-colors duration-200',
               badgeClass(word.chordIndex, cursorIndex),
             )}
             style={{ scrollMarginTop: '5.5rem', scrollMarginBottom: '8rem' }}
@@ -166,11 +169,16 @@ function Syllable({
   );
 }
 
+function lineIsActive(line: LyricLine, cursorIndex: number | null): boolean {
+  if (cursorIndex == null) return false;
+  return line.words.some((word) => word.chordIndex === cursorIndex);
+}
+
 function badgeClass(chordIndex: number | null, cursorIndex: number | null): string {
   if (chordIndex == null || cursorIndex == null) return 'text-mark';
   if (chordIndex < cursorIndex) return 'text-mark opacity-40';
   if (chordIndex === cursorIndex) {
-    return 'z-10 scale-110 rounded-md bg-mark px-1.5 py-0.5 font-bold text-stage shadow-[0_0_18px_rgba(245,158,11,0.7)]';
+    return 'z-10 scale-110 rounded-md bg-mark px-1.5 py-0.5 font-bold text-ink shadow-[0_0_18px_color-mix(in_srgb,var(--accent-active)_70%,transparent)]';
   }
   if (chordIndex === cursorIndex + 1) return 'rounded-md border border-mark px-1 text-mark';
   return 'text-mark';

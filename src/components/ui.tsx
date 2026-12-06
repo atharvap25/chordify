@@ -10,13 +10,13 @@ type ButtonSize = 'md' | 'sm' | 'icon';
 
 export function buttonClass(variant: ButtonVariant = 'ghost', size: ButtonSize = 'md'): string {
   return cn(
-    'inline-flex shrink-0 items-center justify-center gap-2 rounded-xl font-semibold touch-manipulation transition-colors disabled:pointer-events-none disabled:opacity-40',
+    'inline-flex shrink-0 items-center justify-center gap-2 rounded-xl font-semibold touch-manipulation transition-colors duration-200 disabled:pointer-events-none disabled:opacity-40',
     size === 'md' && 'h-11 px-4 text-sm',
-    size === 'sm' && 'h-10 px-3 text-sm',
+    size === 'sm' && 'h-11 px-3 text-sm',
     size === 'icon' && 'size-11',
-    variant === 'primary' && 'bg-mark text-stage hover:bg-mark/90',
+    variant === 'primary' && 'bg-mark text-ink hover:bg-mark/90',
     variant === 'ghost' && 'border border-line bg-surface text-lyric hover:bg-surface-2',
-    variant === 'danger' && 'border border-line bg-surface text-red-300 hover:bg-surface-2',
+    variant === 'danger' && 'border border-line bg-surface text-danger hover:bg-surface-2',
   );
 }
 
@@ -47,7 +47,7 @@ export function StepControl({
     <div className="flex items-center" role="group" aria-label={label}>
       <Button
         size="icon"
-        className="size-10 rounded-r-none"
+        className="rounded-r-none"
         aria-label={decreaseLabel}
         disabled={decreaseDisabled}
         onClick={onDecrease}
@@ -56,7 +56,7 @@ export function StepControl({
       </Button>
       <button
         type="button"
-        className="h-10 min-w-14 border-y border-line bg-surface px-2 text-center disabled:opacity-100"
+        className="h-11 min-w-16 border-y border-line bg-surface px-2 text-center transition-colors duration-200 disabled:opacity-100"
         onClick={onValueClick}
         disabled={!onValueClick}
         aria-label={valueLabel ?? `${label} ${value}`}
@@ -66,7 +66,7 @@ export function StepControl({
       </button>
       <Button
         size="icon"
-        className="size-10 rounded-l-none"
+        className="rounded-l-none"
         aria-label={increaseLabel}
         disabled={increaseDisabled}
         onClick={onIncrease}
@@ -91,7 +91,7 @@ export function Button({
 }
 
 export const fieldClass =
-  'h-12 w-full rounded-xl border border-line bg-stage px-3 text-base text-lyric placeholder:text-faint';
+  'h-12 w-full rounded-xl border border-line bg-stage px-3 text-base text-lyric transition-colors duration-200 placeholder:text-faint';
 
 export function TextField({
   label,
@@ -140,7 +140,7 @@ export function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 sm:items-center"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-scrim p-4 sm:items-center"
       onClick={onClose}
     >
       <div

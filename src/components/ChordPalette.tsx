@@ -38,7 +38,7 @@ export function ChordPalette({
   }
 
   return (
-    <div className="rounded-2xl border border-line bg-surface p-3">
+    <div className="rounded-2xl border border-line bg-surface p-3 shadow-[0_-12px_32px_rgba(16,17,20,0.18)]">
       <div className="mb-3 flex items-center justify-between gap-3">
         <p className="text-sm text-muted">
           {disabled ? 'Tap a word, then pick a chord.' : `On this word: ${activeChord ?? 'no chord'}`}
@@ -49,7 +49,7 @@ export function ChordPalette({
           </button>
         ) : null}
       </div>
-      <div className="max-h-[42dvh] space-y-3 overflow-auto pr-1">
+      <div className="max-h-[18dvh] space-y-3 overflow-auto pr-1 lg:max-h-[42dvh]">
         {CHORD_GROUPS.map((group) => (
           <div key={group.label}>
             <p className="mb-2 text-xs tracking-[0.14em] text-faint uppercase">{group.label}</p>
@@ -61,7 +61,7 @@ export function ChordPalette({
                   disabled={disabled}
                   onClick={() => place(chord)}
                   className={cn(
-                    'h-11 min-w-11 rounded-lg border px-2 font-mono text-sm touch-manipulation disabled:opacity-40',
+                    'h-11 min-w-11 rounded-lg border px-2 font-mono text-sm touch-manipulation transition-colors duration-200 disabled:opacity-40',
                     activeChord === chord
                       ? 'border-mark bg-mark/15 text-mark'
                       : 'border-line bg-stage text-lyric hover:border-mark',
@@ -88,7 +88,7 @@ export function ChordPalette({
         <button
           type="submit"
           disabled={disabled || custom.trim().length === 0}
-          className="h-11 rounded-xl bg-mark px-4 text-sm font-semibold text-stage disabled:opacity-40"
+          className="h-11 rounded-xl bg-mark px-4 text-sm font-semibold text-ink transition-colors duration-200 disabled:opacity-40"
         >
           Place
         </button>

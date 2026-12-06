@@ -1,13 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, Trash } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ChordPalette } from '../components/ChordPalette';
 import { StageLyrics } from '../components/StageLyrics';
 import { MissingState } from '../components/MissingState';
+import { ThemeToggle } from '../components/ThemeToggle';
 import { Button, ConfirmDialog, StepControl, TextField, cn } from '../components/ui';
 import { useLibrary } from '../context/LibraryContext';
 import { readCapo, writeCapoDirective } from '../lib/capo';
-import { KEYS } from '../lib/chords';
+import { KEYS, isChordSymbol, normalizeChord } from '../lib/chords';
 import { chordBeforeWord, clearChord, normalizeNewlines, placeChord, snippetAround } from '../lib/chordpro';
 import { transposeChordPro } from '../lib/musicTheory';
 import { createId } from '../lib/id';
@@ -52,6 +53,7 @@ function EditorForm({ song }: { song: Song | null }) {
   const [saving, setSaving] = useState(false);
   const [leaveOpen, setLeaveOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
   const listId = 'song-keys';
 
   const dirty =
@@ -120,6 +122,24 @@ function EditorForm({ song }: { song: Song | null }) {
     setSelected(null);
   }
 
+  function insertChord(chord: string) {
+    const token = `[${chord}]`;
+    const field = bodyRef.current;
+    const start = field?.selectionStart ?? body.length;
+    const end = field?.selectionEnd ?? start;
+    const next = normalizeNewlines(body.slice(0, start) + token + body.slice(end));
+    setSelected(null);
+    setBody(next);
+    const caret = start + token.length;
+    requestAnimationFrame(() => {
+      const node = bodyRef.current;
+      if (!node) return;
+      node.focus();
+      const pos = Math.min(caret, node.value.length);
+      node.setSelectionRange(pos, pos);
+    });
+  }
+
   async function onSave() {
     const nextTitle = title.trim();
     if (!nextTitle || saving) return;
@@ -167,8 +187,8 @@ function EditorForm({ song }: { song: Song | null }) {
   }
 
   return (
-    <div className="min-h-dvh">
-      <header className="sticky top-0 z-20 border-b border-line bg-stage px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3">
+    <div className={cn('min-h-dvh', panel === 'tag' && 'max-lg:flex max-lg:h-dvh max-lg:flex-col max-lg:overflow-hidden')}>
+      <header className="sticky top-0 z-20 shrink-0 border-b border-line bg-stage px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3">
         <div className="mx-auto flex max-w-6xl items-center gap-2">
           <Button size="icon" aria-label="Back to library" onClick={requestLeave}>
             <ArrowLeft className="size-4" />
@@ -181,14 +201,20 @@ function EditorForm({ song }: { song: Song | null }) {
               <Trash className="size-4" />
             </Button>
           ) : null}
+          <ThemeToggle />
           <Button variant="primary" disabled={!dirty || title.trim().length === 0 || saving} onClick={() => void onSave()}>
             {saving ? 'Saving' : 'Save'}
           </Button>
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 py-5 pb-[max(2rem,env(safe-area-inset-bottom))]">
-        <div className="grid gap-4 sm:grid-cols-2">
+      <main
+        className={cn(
+          'mx-auto max-w-6xl px-4 py-5 pb-[max(2rem,env(safe-area-inset-bottom))]',
+          panel === 'tag' && 'max-lg:flex max-lg:min-h-0 max-lg:flex-1 max-lg:flex-col max-lg:overflow-hidden max-lg:py-3 max-lg:pb-3',
+        )}
+      >
+        <div className="grid shrink-0 grid-cols-2 gap-3 sm:gap-4">
           <TextField
             label="Title"
             value={title}
@@ -206,7 +232,7 @@ function EditorForm({ song }: { song: Song | null }) {
             autoComplete="off"
           />
         </div>
-        <div className="mt-4 flex flex-wrap items-end gap-3">
+        <div className="mt-4 flex shrink-0 flex-wrap items-end gap-3">
           <div className="w-full max-w-xs">
             <TextField
               label="Key"
@@ -244,13 +270,13 @@ function EditorForm({ song }: { song: Song | null }) {
           </div>
         </div>
 
-        <div className="mt-5 grid grid-cols-2 rounded-xl border border-line bg-surface p-1 lg:hidden" role="tablist" aria-label="Editor mode">
+        <div className="mt-5 grid shrink-0 grid-cols-2 rounded-xl border border-line bg-surface p-1 lg:hidden" role="tablist" aria-label="Editor mode">
           <button
             type="button"
             role="tab"
             aria-selected={panel === 'source'}
             onClick={() => setPanel('source')}
-            className={cn('h-10 rounded-lg text-sm font-semibold', panel === 'source' ? 'bg-stage text-lyric' : 'text-muted')}
+            className={cn('h-11 rounded-lg text-sm font-semibold transition-colors duration-200', panel === 'source' ? 'bg-stage text-lyric' : 'text-muted')}
           >
             Source
           </button>
@@ -259,17 +285,20 @@ function EditorForm({ song }: { song: Song | null }) {
             role="tab"
             aria-selected={panel === 'tag'}
             onClick={() => setPanel('tag')}
-            className={cn('h-10 rounded-lg text-sm font-semibold', panel === 'tag' ? 'bg-stage text-lyric' : 'text-muted')}
+            className={cn('h-11 rounded-lg text-sm font-semibold transition-colors duration-200', panel === 'tag' ? 'bg-stage text-lyric' : 'text-muted')}
           >
             Tag mode
           </button>
         </div>
 
-        <div className="mt-4 grid items-start gap-4 lg:grid-cols-2">
+        <div className={cn('mt-4 grid items-start gap-4 lg:grid-cols-2', panel === 'tag' && 'max-lg:min-h-0 max-lg:flex-1')}>
           <section className={cn(panel === 'tag' && 'max-lg:hidden')}>
+            <p className="mb-2 text-sm text-muted">ChordPro lyrics</p>
+            <ChordInsertBar onInsert={insertChord} />
             <label className="block" htmlFor="chordpro-body">
-              <span className="mb-2 block text-sm text-muted">ChordPro lyrics</span>
+              <span className="sr-only">ChordPro lyrics</span>
               <textarea
+                ref={bodyRef}
                 id="chordpro-body"
                 value={body}
                 onChange={(event) => {
@@ -281,12 +310,18 @@ function EditorForm({ song }: { song: Song | null }) {
                 autoCapitalize="off"
                 autoCorrect="off"
                 placeholder={'[C]Sing the [G]line and [Am]place a [F]chord'}
-                className="min-h-[24rem] w-full resize-y rounded-2xl border border-line bg-stage p-4 font-mono text-base leading-relaxed text-lyric placeholder:text-faint"
+                className="min-h-[24rem] w-full resize-y rounded-2xl border border-line bg-stage p-4 font-mono text-base leading-relaxed text-lyric transition-colors duration-200 placeholder:text-faint"
               />
             </label>
           </section>
-          <section className={cn('space-y-3', panel === 'source' && 'max-lg:hidden')}>
-            <div className="rounded-2xl border border-line bg-surface p-4">
+          <section
+            className={cn(
+              'lg:space-y-3',
+              panel === 'source' && 'max-lg:hidden',
+              panel === 'tag' && 'max-lg:flex max-lg:min-h-0 max-lg:flex-1 max-lg:flex-col max-lg:gap-3',
+            )}
+          >
+            <div className="rounded-2xl border border-line bg-surface p-4 max-lg:min-h-0 max-lg:flex-1 max-lg:overflow-auto">
               <p className="mb-3 text-sm text-muted">Tap a word to drop a chord in front of it.</p>
               <StageLyrics
                 source={body}
@@ -301,13 +336,15 @@ function EditorForm({ song }: { song: Song | null }) {
                 </p>
               ) : null}
             </div>
-            <ChordPalette
-              activeChord={selected == null ? null : chordBeforeWord(body, selected)}
-              selectionKey={selected}
-              disabled={selected == null}
-              onPlace={applyChord}
-              onClear={removeChord}
-            />
+            <div className="max-lg:shrink-0">
+              <ChordPalette
+                activeChord={selected == null ? null : chordBeforeWord(body, selected)}
+                selectionKey={selected}
+                disabled={selected == null}
+                onPlace={applyChord}
+                onClear={removeChord}
+              />
+            </div>
           </section>
         </div>
       </main>
@@ -342,4 +379,64 @@ function draftFrom(song: Song | null): Draft {
     capo: song?.capo ?? 0,
     body: song?.body ?? '',
   };
+}
+
+const QUICK_CHORDS = ['C', 'G', 'D', 'A', 'E', 'F', 'Am', 'Em', 'Dm', 'G7'];
+
+function ChordInsertBar({ onInsert }: { onInsert: (chord: string) => void }) {
+  const [custom, setCustom] = useState('');
+  const [error, setError] = useState<string | null>(null);
+
+  function place(raw: string) {
+    const chord = normalizeChord(raw);
+    if (!isChordSymbol(chord)) {
+      setError('Use a chord like Am, F#m7, or D/F#.');
+      return;
+    }
+    setError(null);
+    onInsert(chord);
+  }
+
+  function onCustom(event: FormEvent) {
+    event.preventDefault();
+    place(custom);
+    setCustom('');
+  }
+
+  return (
+    <div className="mb-2">
+      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+        {QUICK_CHORDS.map((chord) => (
+          <button
+            key={chord}
+            type="button"
+            onClick={() => place(chord)}
+            className="h-11 min-w-11 shrink-0 rounded-lg border border-line bg-stage px-2 font-mono text-sm text-lyric transition-colors duration-200 hover:border-mark"
+          >
+            {chord}
+          </button>
+        ))}
+        <form onSubmit={onCustom} className="flex shrink-0 gap-2">
+          <input
+            value={custom}
+            onChange={(event) => setCustom(event.target.value)}
+            placeholder="Custom"
+            aria-label="Custom chord to insert"
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            className="h-11 w-28 rounded-lg border border-line bg-stage px-3 font-mono text-base text-lyric placeholder:text-faint"
+          />
+          <button
+            type="submit"
+            disabled={custom.trim().length === 0}
+            className="h-11 rounded-lg bg-mark px-3 text-sm font-semibold text-ink transition-colors duration-200 disabled:opacity-40"
+          >
+            Insert
+          </button>
+        </form>
+      </div>
+      {error ? <p className="mt-1 text-sm text-muted">{error}</p> : null}
+    </div>
+  );
 }
