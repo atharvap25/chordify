@@ -60,6 +60,7 @@ function follow(chords: string[]): {
   play: (count: number, frame: Played) => void;
   index: () => number;
   bpm: () => number;
+  jump: (index: number) => void;
 } {
   const score = new ScoreFollower();
   score.setChart(chords.map((chord) => chordProfile(chord)));
@@ -86,6 +87,9 @@ function follow(chords: string[]): {
     },
     index: () => score.index,
     bpm: () => score.tempo,
+    jump(index: number) {
+      score.setIndex(index);
+    },
   };
 }
 
@@ -151,6 +155,24 @@ function bassVeto(): void {
   check('Em advances once the bass root arrives', song.index(), 1);
 }
 
+function repeatDoesNotRewind(): void {
+  const song = follow(['G', 'C', 'G']);
+  song.play(8, { cens: G, bass: bass(7) });
+  song.play(8, { cens: C, bass: bass(0), flux: 0.6 });
+  check('leaves the first G for C', song.index(), 1);
+  song.play(4, { cens: G, bass: bass(7), flux: 0.6 });
+  check('the repeated G does not rewind to the first one', song.index(), 1);
+  song.play(12, { cens: G, bass: bass(7) });
+  check('the repeated G continues forward', song.index(), 2);
+}
+
+function wrongStepCanStillReturn(): void {
+  const song = follow(['G', 'C', 'F']);
+  song.jump(1);
+  song.play(6, { cens: G, bass: bass(7) });
+  check('a different previous chord can still pull back', song.index(), 0);
+}
+
 function lyricJump(): void {
   const song = follow(['C', 'G', 'Am', 'F']);
   song.play(1, {
@@ -177,6 +199,8 @@ function runScoreHarness(): string[] {
   oneFrameMistake();
   melodyNote();
   bassVeto();
+  repeatDoesNotRewind();
+  wrongStepCanStillReturn();
   lyricJump();
   return failures.slice();
 }

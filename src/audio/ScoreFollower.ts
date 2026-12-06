@@ -187,7 +187,8 @@ export class ScoreFollower {
     let winner = this.position;
     let winMass = -1;
     for (const [chord, value] of mass) {
-      if (value > winMass) {
+      // A tie keeps the later chord, so a repeat is taken forward rather than back.
+      if (value > winMass || (value === winMass && chord > winner)) {
         winMass = value;
         winner = chord;
       }
@@ -361,12 +362,26 @@ export class ScoreFollower {
       if (clearlyStay || this.noNews) return 0.15;
       return clearlyNext || due ? 3.5 : 0.4;
     }
+    // The same chord again is ahead, or this slot is already that chord. Rewinding would
+    // land on an earlier copy of the sound the player is still making.
+    if (this.sameProfile(toChord, this.position) || this.sameProfile(toChord, this.position + 1)) return 0.15;
     const trebleAgrees = Boolean(current && dest && dest.harm > current.harm + 0.08);
     const bassAgrees = Boolean(
       dest && dest.bass != null && dest.bass >= 0.6 && (current?.bass == null || current.bass <= 0.45),
     );
     if (!this.noNews && trebleAgrees && bassAgrees) return 5;
     return 0.15;
+  }
+
+  private sameProfile(left: number, right: number): boolean {
+    const a = this.profiles[left];
+    const b = this.profiles[right];
+    if (!a || !b || a.root == null || b.root == null) return false;
+    if (a.root !== b.root || a.bassPc !== b.bassPc || a.fifth !== b.fifth) return false;
+    for (let pc = 0; pc < 12; pc += 1) {
+      if (Math.abs((a.pitch[pc] ?? 0) - (b.pitch[pc] ?? 0)) > 1e-6) return false;
+    }
+    return true;
   }
 
   private allowSkip(toChord: number): boolean {
